@@ -411,8 +411,8 @@ def test_oauth_error_keeps_the_cause_sentence_of_a_long_description():
 
 def test_profile_summary_shows_the_org_name_not_its_raw_id():
     from netconverter_cli.clerk import profile_summary
-    info = {"org_id": "org_39VBTisVKmTSYHZamQtGhl8y9rS", "org_slug": "nexthopllc", "org_name": "NextHop LLC"}
-    assert profile_summary(info)["organizations"] == ["NextHop LLC"]
+    info = {"org_id": "org_SyntheticExample0001", "org_slug": "example-org", "org_name": "Example Org Ltd"}
+    assert profile_summary(info)["organizations"] == ["Example Org Ltd"]
     assert profile_summary({"org_id": "org_X"})["organizations"] == ["(unnamed organization)"]
 
 

@@ -1,7 +1,7 @@
 # Negotiated configuration file transport
 
-This development change addresses engine issue
-[2195](https://github.com/devnexthop/aws-netconverter.ai/issues/2195).
+This describes how the terminal and the NetConverter server agree on how a configuration
+file is sent.
 Public terminal release and platform acceptance are separate gates.
 
 Full API clients read the authenticated `/capabilities` limits before submission.
@@ -112,11 +112,10 @@ not claimed. No client automatically deletes those files.
 
 Transport receipt reuse avoids repeating an already obtained confirmation for an
 identical interrupted submission. It does not authorize a different migration or
-replace the independent guided-conversion approval workflow tracked in
-[2194](https://github.com/devnexthop/aws-netconverter.ai/issues/2194).
+replace the independent guided-conversion approval workflow.
 
-Local mocked transport tests establish boundary and retry behavior. The private
-Windows CI lane exercises actual NTFS handles, junction refusal, exclusive locks,
+Local mocked transport tests establish boundary and retry behavior. The Windows
+CI lane exercises actual NTFS handles, junction refusal, exclusive locks,
 ACLs, replacement, cleanup and bridge retry against synthetic HTTP responses.
 Live server, admin policy, large-config conversion, installed Windows client and
 hosted-client compatibility must be recorded separately before claiming them tested.

@@ -1,4 +1,4 @@
-"""devnexthop#21: bridge refusals and status that say what to do next."""
+"""Polish item 21: bridge refusals and status that say what to do next."""
 
 import json
 from pathlib import Path

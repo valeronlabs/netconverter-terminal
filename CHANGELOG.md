@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.4 — 2026-11-30
+
+- Stop naming internal server paths in the job-options and job-summary documentation
+  that ships in the wheel (#96). The packaged docstrings now refer to the NetConverter
+  server's public job API and CI output rules. The release also adds a wheel check so
+  those internal paths cannot return.
+- Public documentation no longer carries maintainer-only release steps or private
+  repository names; those stay in the private source. Qualification is unchanged
+  from 0.8.3.
+
 ## 0.8.3 — 2026-11-24
 
 - Restore Terminal MCP access to the hosted MOP, artifact list, run diff, flow proof,
@@ -51,7 +61,7 @@
 
 ## Unreleased
 
-- Proxy the hosted `why_needs_review` tool (devnexthop/aws-netconverter.ai#1494): the ranked
+- Proxy the hosted `why_needs_review` tool: the ranked
   readiness checks that hold a job, each with a count, up to five scrubbed items, the remediation
   and the evidence section. Listed at every exposure level (strict view, like `get_evidence`) when
   the server offers it; on an older server a call says it needs a newer NetConverter server
@@ -83,7 +93,7 @@
 
 ## 0.7.0 — 2026-11-02
 
-- New: guided migration from your AI assistant (devnexthop/aws-netconverter.ai#1090).
+- New: guided migration from your AI assistant.
   `submit_file(..., job_type="prescan")` uploads the file and stops at a `psc_` prescan
   (`target_vendor` optional); the result names the next steps. The bridge now proxies
   `list_operations`, `get_decision_document`, `validate_decision_document`,
