@@ -15,11 +15,11 @@ ignored by the server (tra_d0aabfe690d2). So:
 The pilot API (``quick/jobs``) maps the same flat names into YAML v2 itself,
 so a pilot key sends them as they are.
 
-Sources: aws-netconverter.ai ``app/api/v1/public/jobs.py`` (``selected_device_groups``,
-``optimization_options``, ``yaml_v2``, ``file_name``), ``app/services/terminal_quick/engine.py``
+Sources: the NetConverter server's public job API (``selected_device_groups``,
+``optimization_options``, ``yaml_v2``, ``file_name``), its pilot job API
 (the pilot's flat names and their YAML v2 placement), the YAML v2 schema
-(``TranslationOptions``, ``PaloAltoTargetConfig``) and the worker's
-``_build_user_decisions_from_yaml_v2``. Every key here has a known type.
+(``TranslationOptions``, ``PaloAltoTargetConfig``) and the server's
+decisions-from-YAML v2 handling. Every key here has a known type.
 """
 
 from __future__ import annotations

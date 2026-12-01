@@ -1,8 +1,52 @@
 name: Terminal client
-on: [push, pull_request]
+# Pull requests and pushes to main run the Linux job. The Windows job runs on pushes to main,
+# on v* tags, and on pull requests that touch Windows-relevant paths (see windows-scope).
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
 permissions:
   contents: read
+concurrency:
+  # Pull requests share one group per PR; every other run gets its own group, so a main or tag
+  # run is never cancelled or dropped while pending behind another one.
+  group: client-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  windows-scope:
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.scope.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Any doubt runs Windows: a failed diff is not a reason to skip it.
+          if [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || ! changed=$(git diff --name-only "$BASE_SHA"..."$HEAD_SHA"); then
+            echo "::warning::could not diff $BASE_SHA...$HEAD_SHA; running guided-windows"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$changed"
+          # Modules with platform branches, path handling, credential storage, locking or journals;
+          # the Windows tests themselves; dependencies and packaging; this workflow.
+          pattern='^(src/netconverter_cli/(_journal_directory|activity|api|clerk|cli|connect|credential_file|credential_lock|credentials|draft_io|errors|license|mcp_server|providers|privacy|setup|windows_draft_io|windows_submission_io|submission_journal|update|workspace|workspace_listing)\.py|tests/test_(windows_|credential|clerk|keyring)|tests/conftest\.py|pyproject\.toml|uv\.lock|scripts/install\.ps1|\.github/workflows/client\.yml)'
+          if echo "$changed" | grep -Eq "$pattern"; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows=false" >> "$GITHUB_OUTPUT"
+          fi
   client:
     runs-on: ubuntu-latest
     steps:
@@ -16,6 +60,9 @@ jobs:
       - run: shellcheck scripts/install.sh
       - run: uv run python -m build --wheel
   guided-windows:
+    needs: windows-scope
+    # Skipped only on an explicit 'false'; if windows-scope itself fails, Windows still runs.
+    if: ${{ !cancelled() && needs.windows-scope.outputs.windows != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

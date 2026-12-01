@@ -1,6 +1,6 @@
-"""devnexthop#28 (a), (b), (d): /ls title, /help footer, unescaped one-shot JSON.
+"""Polish item 28 (a), (b), (d): /ls title, /help footer, unescaped one-shot JSON.
 
-(c), reasons cut mid-word, is the server's report truncation (aws-netconverter.ai).
+(c), reasons cut mid-word, is the server's report truncation.
 """
 
 from pathlib import Path

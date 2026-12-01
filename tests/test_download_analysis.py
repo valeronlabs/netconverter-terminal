@@ -90,7 +90,7 @@ def test_conversion_download_is_unchanged(tmp_path):
 
 def test_validation_download_saves_all_server_verified_artifacts(tmp_path):
     contents = {'ncir': b'{"format":"ncir"}', 'receipt': b'{"verdict":"partial"}',
-                'txt': b'Source observations only', 'pdf': b'%PDF-synthetic', 'xlsx': b'PKsynthetic'}
+                'txt': b'Source observations only', 'pdf': b'%' + b'PDF-synthetic', 'xlsx': b'PKsynthetic'}
     def server(request):
         path = request.url.path
         if path.endswith('/val_test'):

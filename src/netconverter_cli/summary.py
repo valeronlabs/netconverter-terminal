@@ -32,7 +32,7 @@ PENDING = frozenset({"queued", "processing", "running", "pending", "unknown"})
 KIND_TITLE = {"convert": "Conversion", "validate": "Validation", "optimize": "Optimization",
               "analyze": "Validation"}
 
-# Check codes -> what a reader understands (docs/architecture/checkpoints in the engine).
+# Check codes -> what a reader understands (server checkpoint names).
 _CHECKS = {
     "BC1": "the access-rule reachability check", "BC2": "the NAT equivalence check",
     "BC3": "the shadowing check", "BC4": "the zone check",
@@ -129,7 +129,7 @@ def verdict_of(job: dict) -> str | None:
     """ready / needs review / blocked for a completed job; None otherwise.
 
     The server's ``ci_verdict`` when present, else the same rules
-    (aws-netconverter.ai app/api/v1/public/ci_output.py).
+    (the server's CI output rules).
     """
     status = str(job.get("status") or "").lower()
     if status != "completed":
