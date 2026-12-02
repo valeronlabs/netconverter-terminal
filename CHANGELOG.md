@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.6 — 2026-12-02
+
+- An upload through the MCP bridge no longer ends as "declined" when your assistant's app
+  answers the confirmation form without showing it to you (#111). An accept that carries
+  no confirmation box is now treated like a client that cannot show forms: nothing is
+  sent, and the assistant asks you in the conversation, with a one-time token bound to
+  that exact upload. An accept with the box unticked is still a decline. A declined or
+  dismissed confirmation now says what to do if no dialog appeared: run the matching
+  `netconverter convert`, `validate` or `optimize` command it gives in a terminal (every
+  name in it is quoted for the shell), or start the bridge with `--no-upload-confirm`,
+  which is your choice, not the assistant's.
+- A file outside the workspace folder is refused with the reason `outside_workspace` and
+  how to choose another folder. The folder's full path is given to the assistant only at
+  exposure level `full`, as with file names. Each declined or refused upload adds one
+  metadata line to `.netconverter/bridge.jsonl` (relative path, size, SHA-256 and the
+  reason; never the file's text, and never a path outside the workspace).
+- `netconverter connect` prints the workspace folder it binds your AI assistant to, and
+  warns, without stopping, when that folder looks like a source checkout (#113). Below
+  exposure level `full`, the bridge's instructions tell the assistant to ask you for a
+  file's path instead of suggesting a file listing it cannot use.
+- README: the manual setup creates and connects the same `~/migrations` folder the
+  installer uses, explains that only the local bridge (not the hosted connector) uploads
+  files from your disk, and says where downloaded results land.
+- Upload confirmation, workspace confinement and exposure levels and their defaults are
+  unchanged. Qualification is unchanged from 0.8.5.
+
 ## 0.8.5 — 2026-12-01
 
 - Plain commands, the full-screen terminal and the MCP bridge now choose their

@@ -259,12 +259,28 @@ own tool approval, as before. The dialog shows the path, size and hash only, nev
 
 Some assistants (ChatGPT, Claude Code) advertise form elicitation but decline without showing the
 form. A decline or dismissal that comes back within 1.5 seconds is treated as the client's, not
-yours: nothing is sent, the tool returns `confirmation_required` (`reason: client_declined_form`)
-with a single-use `confirm_token` bound to that exact call (10 minutes), and the bridge sends no
-more forms in that session. The assistant asks you in the conversation; only on your yes does it
-repeat the call with `confirm_token`. To skip forms entirely and rely on the assistant's own tool
-approval, start the bridge with `netconverter mcp --no-upload-confirm` (or set
-`NETCONVERTER_MCP_UPLOAD_CONFIRM=0` in the assistant's MCP server environment).
+yours, and so is an accept that carries no `upload` box at all (the client showed an approve
+button but not the form, #111): nothing is sent, the tool returns `confirmation_required`
+(`reason: client_declined_form`) with a single-use `confirm_token` bound to that exact call
+(10 minutes), and the bridge sends no more forms in that session. The assistant asks you in the
+conversation; only on your yes does it repeat the call with `confirm_token`. An accept with the box
+unticked stays a decline. Every `upload_declined` result carries a `fix` (#111): if you never saw a
+dialog, run the matching `netconverter convert|validate|optimize <file>` command it gives in a
+terminal (also in `command`; every name is quoted for the shell, a name starting with `-` gets `./`,
+and no command is given for a name with a control character, or on Windows a name with shell
+characters), or start the bridge with `--no-upload-confirm`; that choice is yours, and the
+assistant is told not to change its MCP configuration itself. To skip forms entirely and rely
+on the assistant's own tool approval, start the bridge with `netconverter mcp --no-upload-confirm`
+(or set `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` in the assistant's MCP server environment).
+
+A declined, dismissed or refused `submit_file` writes one metadata line to
+`.netconverter/bridge.jsonl` (tool, relative path, size, SHA-256, `status` = the error code,
+`error` = the reason; never the file's text). A path outside the workspace folder returns
+`invalid_path` with `reason: outside_workspace` and how to change it; at exposure level `full` it
+also names the bridge's `workspace` folder (below `full`, as with file names, the absolute folder
+is never given to the assistant, and the `fix` command then runs from the workspace folder). To
+change it: `--workspace <folder>` in the assistant's MCP server entry, or
+`netconverter --workspace <folder> connect <client>`. The outside path itself is not logged.
 
 The bridge also offers two MCP prompts: `guided-migration` (from a file path to a verdict and
 artifacts) and `mapping-review` (optional `job_id`: what was mapped, what needs review, what is

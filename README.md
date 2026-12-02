@@ -4,12 +4,12 @@
 
 **Migrate, validate and optimize network configurations from the folder that holds them, with direct file transport for your AI assistant.**
 
-Version 0.8.5. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
+Version 0.8.6. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
 
 NetConverter — by ValeronLabs LLC.
 
 ```text
-◆ NetConverter  v0.8.5                      ● Server   ◆ Bridge claude-code · 2m ago
+◆ NetConverter  v0.8.6                      ● Server   ◆ Bridge claude-code · 2m ago
 ▍ Start
 ▍ /convert    Migrate a configuration to another vendor
 ▍ /validate   Check a configuration before migrating
@@ -78,8 +78,12 @@ uv tool install --python 3.12 netconverter-cli
 netconverter login --clerk          # your NetConverter account, in the browser
 #    or: netconverter login          # paste an API key at a hidden prompt
 
-# 3. Work in the folder that holds your configs
-cd ~/migrations && netconverter
+# 3. Work in the folder that holds your configs (the installer uses the same one)
+mkdir -p ~/migrations && cd ~/migrations
+
+# 4. Connect your AI assistants to this folder (asks before each change), then start the app
+netconverter connect --all
+netconverter
 ```
 
 Upgrading from `netconverter-terminal` 0.1.x: `uv tool uninstall netconverter-terminal`
@@ -106,6 +110,14 @@ netconverter connect chatgpt        # ChatGPT / claude.ai: remote-connector setu
 (Claude Code through its own `claude mcp add`; JSON files keep a `.bak`). For
 Claude Code it then offers a `Read` deny rule for the folder, so the assistant
 works on your configurations only through the bridge.
+`connect` prints the workspace folder it binds (the folder you run it in, or
+`netconverter --workspace DIR connect ...`); the assistant can use only files inside it.
+Only the local bridge (the `netconverter mcp` entry that `connect` writes) can upload files
+from your disk; the hosted connector (ChatGPT on the web, the remote connector from
+`connect chatgpt` or `connect claude-ai`) cannot, so with it upload the file in the portal or
+with the CLI (`netconverter convert FILE ...`) and then give the chat the job ID or file name.
+Results the bridge downloads land in the workspace folder as `<job_id>.<filename>` (or in a
+subfolder of it, when the assistant names one).
 Then ask your assistant, for example: *"Validate edge-fw.conf and tell me what it finds,"*
 *"Convert it to Palo Alto XML,"* *"Can WEB reach DB on tcp/1433?"*
 
