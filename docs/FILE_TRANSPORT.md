@@ -44,7 +44,11 @@ Accepted vendor aliases (`aruba_cx`, `fortinet_fortigate`, `checkpoint` and
 confirmation and replay binding. Router/switch and Junos SET/hierarchical codes
 remain distinct. Unknown or ambiguous codes and cross-device requests refuse;
 the server remains authoritative for supported directed paths and source-only
-targets. New vendor identities require terminal contract updates before use.
+targets. A code missing from the terminal's built-in identity table is looked up
+in the signed-in server's `GET /capabilities` answer (read-only, before any
+confirmation or upload; #78): a listed code with an explicit device type is
+accepted with the server's roles, so a server-listed target-only code is refused
+as a source. Without an answer (offline, pilot key) the built-in table decides.
 
 The bridge saves private transport receipts under `.netconverter/submissions/`.
 These contain hashes, request keys, file IDs and bounded job receipts, not source

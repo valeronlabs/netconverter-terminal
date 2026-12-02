@@ -94,7 +94,7 @@ def plan(change_cls, root: Path, exe: str, args: list[str]):
     if entry == {"command": exe, "args": args} or (
             isinstance(entry, dict) and entry.get("command") == exe and entry.get("args") == args):
         return change_cls(key, title, "OpenClaw", f"OpenClaw already has '{SERVER_NAME}' for this folder.",
-                          " ".join(add), can_apply=False, manual="Nothing to change.")
+                          " ".join(add), can_apply=False, manual="Nothing to change.", unchanged=True)
     replace = entry is not None
     steps = ([["openclaw", "mcp", "unset", SERVER_NAME]] if replace else []) + [add]
 

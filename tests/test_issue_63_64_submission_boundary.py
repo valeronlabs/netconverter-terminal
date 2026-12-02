@@ -188,7 +188,11 @@ def test_unknown_ambiguous_or_cross_device_identity_refuses_before_side_effects(
     server = UploadServer(b"hostname synthetic-refusal\n")
     result, confirmations = launch(tmp_path, monkeypatch, server, {
         "path": "source.cfg", "source_vendor": source, "target_vendor": target, "job_type": "prescan"})
-    assert result["isError"] and not confirmations and not server.requests
+    # #78: a code the built-in table lacks may be looked up in GET /capabilities (read-only);
+    # nothing is confirmed, uploaded, queued or recorded locally.
+    assert result["isError"] and not confirmations and not server.writes()
+    assert {(r.method, r.url.path.rsplit("/", 1)[-1]) for r in server.requests} <= {
+        ("GET", "me"), ("GET", "capabilities")}  # sign-in profile and the capabilities lookup only
     assert not (tmp_path / ".netconverter/submissions").exists()
     with closing(client(server)) as connection, pytest.raises((APIError, ValueError)):
         submit_external(connection, server.content, source, target, "prescan", {}, "synthetic-key")

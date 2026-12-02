@@ -468,9 +468,25 @@ def test_mcp_incomplete_initial_signin_never_falls_back_to_api_key(vault, monkey
     store = TokenStore()
     assert store.save(tokens("incomplete"))
     vault.items[(credentials.SERVICE, store.account + ":meta")] = '{"state":"updating"}'
-    monkeypatch.setenv("NETCONVERTER_API_KEY", "SYNTHETIC_OTHER_PRINCIPAL")
+    # A key in the credential store is a fallback in auto (#99 precedence): never taken here.
+    monkeypatch.delenv("NETCONVERTER_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "get_secret", lambda name, prompt=True: "SYNTHETIC_OTHER_PRINCIPAL")
     rest, remote, source, notes = cli.choose_mcp_credential(
         auth, "https://api.netconverter.ai/external/v1", "https://api.netconverter.ai/mcp/v1/")
     assert rest is remote is None and source == "none"
     assert "credential store" in " ".join(notes)
+    assert "SYNTHETIC_OTHER_PRINCIPAL" not in " ".join(notes)
+
+
+def test_mcp_exported_key_is_chosen_whatever_the_signin_state(vault, monkeypatch):
+    """#99: an exported NETCONVERTER_API_KEY is the principal in auto, so an incomplete
+    sign-in neither switches nor blocks it; the key is never echoed."""
+    from netconverter_cli import cli
+    store = TokenStore()
+    assert store.save(tokens("incomplete"))
+    vault.items[(credentials.SERVICE, store.account + ":meta")] = '{"state":"updating"}'
+    monkeypatch.setenv("NETCONVERTER_API_KEY", "SYNTHETIC_OTHER_PRINCIPAL")
+    rest, remote, source, notes = cli.choose_mcp_credential(
+        "auto", "https://api.netconverter.ai/external/v1", "https://api.netconverter.ai/mcp/v1/")
+    assert rest == remote == "SYNTHETIC_OTHER_PRINCIPAL" and source == "api_key_environment"
     assert "SYNTHETIC_OTHER_PRINCIPAL" not in " ".join(notes)

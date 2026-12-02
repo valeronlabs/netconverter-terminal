@@ -205,8 +205,21 @@ def apply_exposure(result: dict, exposure) -> dict:
     if not isinstance(result, dict):
         return result
     out = dict(result)
+    # _meta and any field a server adds (#51), projected as one mapping so each
+    # field's own name still marks it as a credential ({"token": "..."}).
+    # structuredContent is projected from the same depth as its JSON text twin.
     if "structuredContent" in out:
         out["structuredContent"] = _exposure.project(out["structuredContent"], exposure)
+    rest = {key: value for key, value in out.items()
+            if key not in ("content", "isError", "structuredContent")}
+    projected = _exposure.project(rest, exposure) if rest else {}
+    for key in rest:
+        if key in projected:
+            out[key] = projected[key]
+        else:
+            del out[key]  # withheld at `none`
+    if "isError" in out:
+        out["isError"] = out["isError"] is True  # never pass a server's non-bool through
     content = []
     for item in out.get("content") or []:
         if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
@@ -1193,7 +1206,10 @@ class Bridge:
         if candidate.is_symlink():
             raise WorkspaceError("Symbolic links are not accepted as a destination")
         resolved = self.workspace._inside(candidate)
-        if resolved == self.workspace.state_dir or resolved.is_relative_to(self.workspace.state_dir):
+        relative = resolved.relative_to(self.workspace.root)
+        # Every case spelling, before any mkdir: macOS and Windows treat `.NetConverter` as the
+        # state folder. Same rule as Workspace.locate.
+        if relative.parts and relative.parts[0].casefold() == ".netconverter":
             raise WorkspaceError("The client state folder is not a download destination")
         resolved.mkdir(parents=True, exist_ok=True)
         resolved = self.workspace._inside(resolved)
@@ -1439,7 +1455,9 @@ class Bridge:
         """
         # Ordinary submissions also accept a retry key. Only approval-specific
         # handles opt into receipt transport, even when just one is supplied.
-        if not {"draft_id", "approval_ref"} & set(arguments):
+        # A handle sent as null or "" (assistants fill optional schema fields)
+        # names no receipt; the caller drops it before the ordinary path (#82).
+        if not any(not _absent_handle(arguments.get(key)) for key in _RECEIPT_HANDLES if key in arguments):
             return False
         if not self._prescan_receipts:
             raise ToolFailure("server_upgrade_required", "This server does not offer exact-revision approval receipts")
@@ -1503,6 +1521,12 @@ class Bridge:
         if remote_name in CONFIRM_REMOTE and not receipt_submission:
             confirmed_generation = self._credential_generation
             arguments = dict(arguments)
+            if remote_name == "submit_conversion":
+                # Empty receipt handles are not a receipt (#82): never forward them,
+                # so the confirmation binds and the server sees an ordinary request.
+                for key in _RECEIPT_HANDLES:
+                    if key in arguments and _absent_handle(arguments[key]):
+                        del arguments[key]
             token = arguments.pop("confirm_token", None)
             if remote_name in {"rerun_job", "start_job", "start_prescan"} and (
                     not isinstance(arguments.get("idempotency_key"), str)
@@ -1555,7 +1579,8 @@ class Bridge:
             try:
                 result = self.remote.call_tool(remote_name, arguments)  # remote summaries, as served
             except RemoteError as exc:
-                return _error_result(re.sub(r"[^a-z0-9_]", "", str(exc.code).lower()) or "remote_error", str(exc))
+                return _error_result(re.sub(r"[^a-z0-9_]", "", str(exc.code).lower()) or "remote_error",
+                                     _exposure.strip_secrets(str(exc)))  # upstream text can echo a credential (#51)
             return apply_exposure(result, exposure)  # secrets never reach the model
         refusal = level_refusal(remote_name, arguments, exposure)
         if refusal:  # before any network call, whatever view the server applies
@@ -1565,7 +1590,7 @@ class Bridge:
             result = self.remote.call_tool(remote_name, arguments)
         except RemoteError as exc:
             return _error_result(re.sub(r"[^a-z0-9_]", "", str(exc.code).lower()) or "remote_error",
-                                 _mask_text(str(exc)))
+                                 _exposure.strip_secrets(_mask_text(str(exc))))
         # Defence in depth: the server's strict view masks too; then the level's own filter.
         result = apply_exposure(mask_addresses(result), exposure)
         if remote_name == "get_account" and isinstance(result, dict) and not result.get("isError") \
@@ -1573,6 +1598,14 @@ class Bridge:
             note = {"bridge": {"guided_migration": self._guided_tools_state()}}
             result = {**result, "content": [*result["content"], {"type": "text", "text": json.dumps(note)}]}
         return result
+
+
+_RECEIPT_HANDLES = ("draft_id", "approval_ref")
+
+
+def _absent_handle(value) -> bool:
+    """Only null and the empty string mean "no receipt handle"; anything else is validated."""
+    return value is None or (isinstance(value, str) and value == "")
 
 
 def _error_result(code: str, message: str, **extra) -> dict:

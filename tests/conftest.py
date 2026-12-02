@@ -37,6 +37,10 @@ def _no_real_sign_in(request, monkeypatch):
     monkeypatch.setattr(update, "cache_dir", lambda: cache)
     if "vault" not in request.fixturenames:
         monkeypatch.setattr(cli, "_clerk_session", lambda: None)
+    # #78: a server-capabilities source registered by one test never answers for the next.
+    from netconverter_cli import catalog
+
+    monkeypatch.setattr(catalog, "_server_identities", None)
 
 
 @pytest.fixture(autouse=True)

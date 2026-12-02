@@ -71,7 +71,34 @@ variations, including `apiKey`. A credential object or list retains the secrecy
 of its parent field. Existing configuration and hash patterns also apply to
 mapping keys; redacted keys receive distinct suffixes when needed so entries
 are not merged or overwritten.
-Numeric values under exact credential field names are also redacted; booleans
+Generic credential field names are redacted too: `key`, `token`, `credential`,
+`credentials`, `creds`, `authorization`, `cookie`, `bearer`, `passcode`, `pwd`, any
+name ending in `token` (`id_token`, `auth.token`) except paging and confirmation
+handles (`page_token`, `next_token`, `confirm_token`), and purpose keys such as
+`session_key`, `tacacs_key` or `encryption_key`. A name/value pair whose label names
+a credential (`{"name": "password", "value": …}`) has its value redacted; a `Bearer`
+credential in any text becomes `<secret>`; fields beside a result's content (such as
+`_meta`) and upstream error text are filtered the same way.
+Two shapes name a credential without holding one and stay visible: the
+`get_account` usage label (`oauth (you)`, `api key <prefix>`) and a JSON Schema
+property of an object schema in `list_operations` (`{"password": {"type": "string"}}`),
+which keeps only its type, numeric bounds and flags; its description, title, format and
+pattern are redacted, and a `default`, `const`, `enum` or `examples` redacts the property.
+Field names and pair labels are matched on a normalised form (fullwidth characters,
+zero-width characters, accents and Cyrillic or Greek lookalike letters folded), so
+`password` written with a Cyrillic letter is still a password; the original name is shown.
+Pair labels include `label`, `k` and `id`, and pair values include `v`, `text` and
+`content`; a label that describes a credential setting (`password-policy`,
+`password-min-length`) does not hide its value. In text, `name=value` and a quoted
+`"name": value` under a credential name (`api_key=X`, `key=X`, `"password": "X"`) lose
+the whole value token. A bare `name: value` is cut only when the name ends in a
+credential word (`token: X`, `bind_password: X`, `snmp_community: X`), so identifier
+labels such as `Missing key: ike-gw-1` or `snmp-community-acl-not-carried:acl-1` stay
+visible; the trade-off is that `key: X` or `credential: X` written as plain prose is not
+cut. The remaining line of an `Authorization`, `Cookie` or `Set-Cookie` header is cut; a
+status word such as `required` or `optional` after the separator is kept. A JSON object
+or array encoded as a string is filtered as data (as text if it repeats a key).
+Numeric values under credential field names are also redacted; booleans
 and numeric metadata such as `api_key_count` and `password_length` remain visible.
 Data beyond the filter's nesting limit is explicitly withheld, never returned
 without filtering. Approval references, idempotency keys, page cursors and

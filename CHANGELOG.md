@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.8.5 — 2026-12-01
+
+- Plain commands, the full-screen terminal and the MCP bridge now choose their
+  credential by one rule (#99). With `NETCONVERTER_AUTH` unset the order is: an exported
+  `NETCONVERTER_API_KEY`, then your sign-in on a trusted host, then the key in the
+  credential store. Before this release plain commands used a stored key before the
+  sign-in while the bridge preferred the sign-in, so a job submitted from the terminal
+  could belong to a different account than the one an assistant read through the bridge.
+  `NETCONVERTER_AUTH=key` keeps the old command behaviour. When a second credential is
+  present but unused, the command prints one line on stderr naming the one in use, and
+  `netconverter whoami` reports `credential.commands`, `credential.bridge` and
+  `credential.unused`; it never prints a key, a key prefix or a token.
+- `submit_conversion` through the bridge no longer treats an empty or `null` `draft_id` or
+  `approval_ref` as a portal approval receipt (#82). Assistants that fill optional fields
+  with `null` now reach the ordinary confirmed submission path. A real handle sent
+  without the rest of its receipt is still refused.
+- The bridge redacts more credential shapes in tool results before they reach the
+  assistant, without relying on the server having redacted them first (#51): generic
+  field names such as `key`, `token`, `credential`, `authorization` and `cookie`; names
+  ending in `token` other than paging and confirmation handles; a value labelled with a
+  credential name in a name/value pair; look-alike spellings of those names; the rest of
+  an `Authorization` or `Cookie` header line; `name=value` and quoted `"name": "value"`
+  text under a credential name; JSON carried inside a string; and upstream error text.
+  Every top-level result field is filtered, not only the content. Identifier text such
+  as `Missing key: ike-gw-1` or `password_policy: strict` stays readable.
+- The bridge `download` tool refuses the workspace state folder (`.netconverter`) under
+  any letter case and through `..` or a symbolic link. On a case-insensitive file system
+  (macOS, Windows) another spelling was accepted before.
+- The full-screen terminal no longer polls a remembered job that the signed-in account
+  cannot see (#89). A job submitted under another account, for example from a synced
+  folder, is shown once with a next step and is not checked again; a not-found answer on
+  a remembered job stops after the first reply and keeps the entry. Remembered jobs now
+  record an opaque account digest; older session files still load.
+- `netconverter connect` for Claude Code, Codex and OpenClaw updates an existing
+  NetConverter entry instead of failing with "already exists"; other servers and
+  settings are kept. It writes through a symbolic link to the real configuration file
+  and refuses a read-only one with a clear message (#84).
+- The terminal accepts the vendor codes and roles the server lists in its capabilities,
+  so a newly supported vendor works without a terminal upgrade (#78).
+- Qualification is unchanged from 0.8.4.
+
 ## 0.8.4 — 2026-11-30
 
 - Stop naming internal server paths in the job-options and job-summary documentation

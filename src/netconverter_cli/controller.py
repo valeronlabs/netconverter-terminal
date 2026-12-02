@@ -33,6 +33,34 @@ QUERY_TOOLS = {
 INTERNAL_EVIDENCE_FILES = frozenset({"evidence.json", "pipeline-evidence.json"})
 
 
+START_NEW_JOB = "start a new job with /convert, /validate or /optimize"
+
+
+class JobUnavailable(WorkspaceError):
+    """A remembered job the signed-in account cannot see (#89); never retried automatically."""
+
+    def __init__(self, message, job_id):
+        super().__init__(message)
+        self.job_id = job_id
+
+
+def _not_found_message(job, request_id, remembered=True):
+    message = (f"NetConverter has no job {job} for the account you are signed in with "
+               f"(HTTP 404, request {request_id or 'unavailable'}). It may have been submitted under "
+               f"another account, for example from a synced copy of this folder. Next step: sign in "
+               f"with the account that submitted it, or {START_NEW_JOB}.")
+    if remembered:
+        message += (f" The job stays remembered in this folder; it is no longer checked "
+                    f"automatically (/resume {job} checks it again).")
+    return message
+
+
+def _other_account_message(job):
+    return (f"Job {job} was submitted from this folder under another NetConverter account, so it is "
+            f"not checked with your current sign-in. Next step: sign in with the account that "
+            f"submitted it, or {START_NEW_JOB}. /resume {job} checks it with this sign-in anyway.")
+
+
 def fetch_artifacts(client, job, output: Workspace) -> list:
     """Download every manifest artifact, verify size and SHA-256, publish atomically."""
     saved = []
@@ -63,6 +91,7 @@ class Controller:
         self.kind = kind or ("external" if isinstance(client, ExternalClient) else "quick")
         self.remote_factory = remote
         self._remote = None
+        self._account = None
         self.state = self.workspace.load()
         self.allowance = {}
         self.catalog = Catalog()
@@ -187,9 +216,7 @@ class Controller:
             "options": options or {},
         }
         if self.external:
-            request["transport_scope"] = hashlib.sha256(json.dumps([
-                str(self.client.http.base_url).rstrip("/"), credential_scope(self.client.credential),
-            ], separators=(",", ":")).encode()).hexdigest()
+            request["transport_scope"] = self._transport_scope()
         pending = self.state.get("pending")
         if pending and pending["request"] != request:
             raise WorkspaceError(
@@ -233,10 +260,59 @@ class Controller:
             "options": options or {},
             "submitted_at": self.state["pending"]["started"],
         }
+        account = self.account_scope()
+        if account:
+            self.state["jobs"][result["job_id"]]["account"] = account
         self.state["active_job"] = result["job_id"]
         self.state.pop("pending", None)
         self.workspace.store(self.state)
         return result
+
+    # -- which account a remembered job belongs to (#89) -------------------------
+
+    def _transport_scope(self):
+        return hashlib.sha256(json.dumps([
+            str(self.client.http.base_url).rstrip("/"), credential_scope(self.client.credential),
+        ], separators=(",", ":")).encode()).hexdigest()
+
+    def account_scope(self):
+        """An opaque digest of the server and signed-in account; None when it cannot be told.
+
+        The same value as a pending submission's ``transport_scope``: a digest of the
+        Clerk issuer/subject/organisation or of the key, never an e-mail or a token.
+        """
+        if self._account is None:
+            try:
+                if getattr(self.client, "credential", None) is None:
+                    self._account = ""
+                elif getattr(self.client, "http", None) is not None:
+                    self._account = self._transport_scope()
+                else:
+                    self._account = hashlib.sha256(json.dumps(
+                        ["", credential_scope(self.client.credential)]).encode()).hexdigest()
+            except Exception:  # signed out or a locked keyring: the server call says so itself
+                return None
+        return self._account or None
+
+    def unavailable_reason(self, job, *, resolve=True):
+        """Why a remembered job is not checked automatically, or None to check it.
+
+        A job recorded under another account, or one the server already answered 404
+        for this account, is not polled; old session files without an account still are.
+        ``resolve=False`` never reads the credential (it may touch the keyring or
+        refresh a sign-in): before the account is known it answers None, and the
+        status request, run off the UI thread, makes the full check.
+        """
+        entry = self.state.get("jobs", {}).get(job)
+        if not isinstance(entry, dict) or (not resolve and self._account is None):
+            return None
+        account = self.account_scope() or ""
+        if "not_found_for" in entry and entry["not_found_for"] == account:
+            return _not_found_message(job, entry.get("not_found_request"))
+        owner = entry.get("account")
+        if isinstance(owner, str) and owner and account and owner != account:
+            return _other_account_message(job)
+        return None
 
     def resume(self, job_id=None):
         if self.state.get("pending"):
@@ -245,9 +321,35 @@ class Controller:
         job = job_id or self.state.get("active_job")
         if not job:
             return self.client.jobs()
-        result = self.client.job(job) if self.external else self.client.status(job)
+        if not job_id:  # the remembered job: an explicit /resume <id> always asks the server
+            reason = self.unavailable_reason(job)
+            if reason:
+                raise JobUnavailable(reason, job)
+        try:
+            result = self.client.job(job) if self.external else self.client.status(job)
+        except APIError as exc:
+            if exc.status != 404:
+                raise  # transient (connection, 429, 5xx) and other refusals keep today's handling
+            remembered = job in self.state["jobs"] or job == self.state.get("active_job")
+            if remembered:  # kept, never deleted: marked unavailable for this account only
+                entry = self.state["jobs"].get(job)
+                if not isinstance(entry, dict):  # a hand-edited entry holds nothing to keep
+                    entry = self.state["jobs"][job] = {}
+                entry["not_found_for"] = self.account_scope() or ""
+                entry["not_found_request"] = str(exc.request_id or "")[:80]
+                self.workspace.store(self.state)
+            raise JobUnavailable(_not_found_message(job, exc.request_id, remembered), job) from None
         self.state["active_job"] = job
         configuration = result.get("configuration_id")
+        if configuration:
+            self.state["jobs"].setdefault(job, {})
+        entry = self.state["jobs"].get(job)
+        if isinstance(entry, dict):
+            entry.pop("not_found_for", None)
+            entry.pop("not_found_request", None)
+            account = self.account_scope()
+            if account:  # the server showed this job to the signed-in account
+                entry["account"] = account
         if configuration:
             self.state["selected"] = configuration
             self.state["jobs"].setdefault(job, {})["configuration_id"] = configuration
