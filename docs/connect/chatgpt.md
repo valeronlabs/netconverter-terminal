@@ -28,8 +28,10 @@ netconverter privacy level full
 ```
 
 `connect codex` shows the proposed change to `~/.codex/config.toml` and preserves
-other configuration. If the NetConverter table already exists, follow the shown
-instructions to change its workspace without adding a duplicate connection.
+other configuration. If the NetConverter table already exists, it points that table
+at this folder in place (command, args and env_vars only; its other keys, every other
+server, comments and line endings are kept, with the previous file in `config.toml.bak`).
+A table written inline under `[mcp_servers]` is left for you to edit by hand.
 Reconnect the local client's MCP session after installation or configuration changes.
 Verify that `submit_file` appears before asking it to upload.
 

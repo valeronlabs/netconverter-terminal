@@ -62,14 +62,15 @@ def test_netconverter_auth_clerk_is_honoured_by_mcp(monkeypatch, harness, capsys
     assert "nck_env_synthetic" not in capsys.readouterr().err
 
 
-def test_auto_with_both_prefers_the_session_and_names_the_ignored_key(monkeypatch, harness, capsys):
+def test_auto_with_an_exported_key_and_a_session_uses_the_key_like_plain_commands(monkeypatch, harness, capsys):
+    """#99: an exported NETCONVERTER_API_KEY is chosen for the bridge as for plain commands."""
     monkeypatch.setenv("NETCONVERTER_API_KEY", "nck_env_synthetic")
     session = FakeSession()
     run(monkeypatch, [], session=session, key="nck_env_synthetic")
-    assert harness["rest"] is session and harness["remote"] is session
+    assert harness["rest"] == "nck_env_synthetic" and harness["remote"] == "nck_env_synthetic"
     err = capsys.readouterr().err
-    assert "NETCONVERTER_API_KEY" in err and "ignor" in err and "nck_env_synthetic" not in err
-    assert harness["bridge_kw"]["credential_source"] == "clerk_session"
+    assert "NETCONVERTER_API_KEY" in err and "ignor" in err and "sign-in" in err and "nck_env_synthetic" not in err
+    assert harness["bridge_kw"]["credential_source"] == "api_key_environment"
 
 
 def test_auto_with_a_stored_key_and_a_session_prefers_the_session(monkeypatch, harness, capsys):

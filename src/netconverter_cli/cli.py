@@ -13,6 +13,7 @@ from .backend import detect_profile, open_client
 from .credentials import (KeyringLocked, credential_access_hint, get_secret, keyring_available, keyring_problem, load_secret,
                           save_secret, store_label)
 from .controller import Controller
+from . import catalog
 from .providers import Provider, ProviderError
 from .commands import execute
 from .job_options import OptionsError
@@ -84,14 +85,72 @@ def _clerk_session():
     return session if session.signed_in else None
 
 
+def _auth_mode() -> str:
+    """NETCONVERTER_AUTH from the user's environment (never connection.json); anything else is auto."""
+    mode = os.getenv("NETCONVERTER_AUTH", "auto")
+    return mode if mode in MCP_AUTH_MODES else "auto"
+
+
+def _key_source(key: str) -> str:
+    """Where an API key came from: exported in this process's environment, or the credential store."""
+    if not key:
+        return "none"
+    return "api_key_environment" if os.environ.get("NETCONVERTER_API_KEY") == key else "api_key_stored"
+
+
+def resolve_principal(mode: str, *, key_source: str, signed_in: bool, clerk_usable: bool) -> str:
+    """The one credential precedence for plain commands, `whoami` and the bridge (#16, #99).
+
+    ``clerk``: the sign-in, only where it may be sent (``clerk_usable``). ``key``: the API
+    key. ``auto``: a key exported as NETCONVERTER_API_KEY is this process's explicit choice
+    and wins (a CI job on a signed-in machine keeps its account); otherwise a usable
+    sign-in; otherwise a key from the credential store. Returns ``clerk_session``,
+    ``api_key_environment``, ``api_key_stored`` or ``none``.
+    """
+    if mode == "clerk":
+        return "clerk_session" if signed_in and clerk_usable else "none"
+    if mode == "key":
+        return key_source
+    if key_source == "api_key_environment":
+        return key_source
+    if signed_in and clerk_usable:
+        return "clerk_session"
+    return key_source
+
+
+def _probe_clerk_session():
+    """A sign-in, only to name it as unused; never fails the command that does not need it."""
+    try:
+        return _clerk_session()
+    except Exception:  # noqa: BLE001 - a probe; any store failure means "not present"
+        return None
+
+
+def _probe_key(server) -> str:
+    try:
+        return get_secret(account(server), prompt=False)
+    except Exception:  # noqa: BLE001 - a probe; any store failure means "not present"
+        return ""
+
+
+KEY_LABELS = {"api_key_environment": "NETCONVERTER_API_KEY",
+              "api_key_stored": "the API key in the credential store"}
+
+
+def _credential_note(text: str) -> None:
+    """One stderr line naming the credential in use; stdout stays the command's (JSON) output."""
+    print(f"netconverter: credential: {text}", file=sys.stderr)
+
+
 def rest_credential(server, settings, *, interactive=True):
-    """The credential plain commands use: a stored key, else the sign-in.
+    """The credential plain commands use: ``resolve_principal`` (the bridge's precedence).
 
     NETCONVERTER_AUTH=key|clerk (the user's environment, never the workspace's
-    connection.json) forces one; unset, a stored key wins and the sign-in is
-    used only for a trusted NetConverter host.
+    connection.json) forces one. Unset: an exported NETCONVERTER_API_KEY, else the
+    sign-in on a trusted NetConverter host, else a stored key. When the other kind
+    of credential is also present, one stderr line names the one in use.
     """
-    mode = os.getenv("NETCONVERTER_AUTH", "auto")
+    mode = _auth_mode()
     if mode == "clerk":
         if not clerk_allowed(server):
             raise CommandError(f"Refusing to send your NetConverter sign-in to {server}: not a trusted "
@@ -100,19 +159,36 @@ def rest_credential(server, settings, *, interactive=True):
         session = _clerk_session()
         if session is None:
             raise CommandError(SIGNED_OUT, EXIT_AUTH)
+        if _probe_key(server):
+            _credential_note("NetConverter sign-in (NETCONVERTER_AUTH=clerk); your API key is not used")
         return session
     if mode == "key":
         key = get_secret(account(server), prompt=interactive, label=_host(server))
         if not key:
             raise CommandError(SIGNED_OUT, EXIT_AUTH)
+        if clerk_allowed(server) and _probe_clerk_session() is not None:
+            _credential_note(f"{KEY_LABELS[_key_source(key)]} (NETCONVERTER_AUTH=key); "
+                             "your NetConverter sign-in is not used")
         return key
     key = get_secret(account(server), prompt=False)
+    source = _key_source(key)
+    trusted = clerk_allowed(server)
+    if source == "api_key_environment":
+        session = _probe_clerk_session() if trusted else None
+    else:
+        # Read errors propagate, as for the bridge: an unreadable sign-in never falls back to another account.
+        session = _clerk_session() if trusted else None
+    choice = resolve_principal("auto", key_source=source, signed_in=session is not None, clerk_usable=trusted)
+    if choice == "clerk_session":
+        if key:
+            _credential_note(f"NetConverter sign-in; {KEY_LABELS[source]} is not used "
+                             "(NETCONVERTER_AUTH=key uses the key)")
+        return session
     if key:
-        return key
-    if clerk_allowed(server):
-        session = _clerk_session()
         if session is not None:
-            return session
+            _credential_note("NETCONVERTER_API_KEY from this environment; your NetConverter sign-in is not "
+                             "used (unset NETCONVERTER_API_KEY to use the sign-in)")
+        return key
     if not keyring_available() and interactive:
         # no credential store: a memory-only key prompt
         key = get_secret(account(server), label=_host(server))
@@ -162,8 +238,9 @@ def logout(args):
 def whoami(args):
     from .clerk import ClerkError, profile_summary
 
-    out = {"server": args.server, "api_key_stored": bool(load_secret(account(args.server))),
-           "api_key_in_environment": bool(os.environ.get("NETCONVERTER_API_KEY")),
+    stored = bool(load_secret(account(args.server)))
+    exported = bool(os.environ.get("NETCONVERTER_API_KEY"))
+    out = {"server": args.server, "api_key_stored": stored, "api_key_in_environment": exported,
            "credential_store": store_label()}
     session = _clerk_session()
     if session is None:
@@ -173,7 +250,40 @@ def whoami(args):
             out["clerk"] = {"signed_in": True, **profile_summary(session.userinfo())}
         except ClerkError as exc:
             out["clerk"] = {"signed_in": False, "message": str(exc)}
+    out["credential"] = credential_report(args.server, stored=stored, exported=exported,
+                                          signed_in=session is not None)
     print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
+CREDENTIAL_NAMES = {"clerk_session": "your NetConverter sign-in", "api_key_environment": "NETCONVERTER_API_KEY",
+                    "api_key_stored": "the API key in the credential store", "none": "no credential"}
+
+
+def credential_report(server, *, stored: bool, exported: bool, signed_in: bool) -> dict:
+    """What plain commands and `netconverter mcp` will use (#99); names only, never a key or token."""
+    source = "api_key_environment" if exported else ("api_key_stored" if stored else "none")
+    commands = resolve_principal(_auth_mode(), key_source=source, signed_in=signed_in,
+                                 clerk_usable=clerk_allowed(server))
+    bridge = resolve_principal(mcp_auth_default(), key_source=source, signed_in=signed_in,
+                               clerk_usable=clerk_allowed(server) and clerk_allowed(mcp_url_for(server)))
+    present = [name for name, have in (("api_key_environment", exported),
+                                       ("api_key_stored", stored and not exported),
+                                       ("clerk_session", signed_in)) if have]
+    unused = [name for name in present if name not in (commands, bridge)]
+    if commands == bridge:
+        note = f"Commands and the MCP bridge use {CREDENTIAL_NAMES[commands]}."
+    else:
+        note = (f"Commands use {CREDENTIAL_NAMES[commands]}; the MCP bridge uses {CREDENTIAL_NAMES[bridge]} "
+                "(NETCONVERTER_MCP_AUTH or an untrusted MCP host); jobs from one may not be visible to the other.")
+    if unused:
+        names = " and ".join(CREDENTIAL_NAMES[name] for name in unused)
+        note += " " + names[:1].upper() + names[1:] + (" are" if len(unused) > 1 else " is") + " not used"
+        note += " (NETCONVERTER_AUTH=key|clerk chooses one)." if signed_in else "."
+    if exported and signed_in and "api_key_environment" in (commands, bridge):
+        # An AI desktop app started from the Dock or Start menu does not inherit this shell's environment.
+        note += (" A desktop AI client started outside this shell does not see NETCONVERTER_API_KEY and "
+                 "uses your sign-in; unset NETCONVERTER_API_KEY so both use the sign-in.")
+    return {"commands": commands, "bridge": bridge, "same": commands == bridge, "unused": unused, "note": note}
 
 
 MCP_AUTH_MODES = ("auto", "clerk", "key")
@@ -223,14 +333,22 @@ def _choose_mcp_credential(auth: str, server: str, mcp_url: str):
     remote tools always get the same credential: ``auto`` prefers the signed-in
     session and names the API key it leaves unused; a key is used only when
     chosen (``--auth key`` / NETCONVERTER_AUTH=key) or when there is no
-    sign-in. A sign-in still goes only to trusted NetConverter hosts.
+    sign-in. A sign-in still goes only to trusted NetConverter hosts. The
+    decision is ``resolve_principal``, shared with plain commands (#99): a key
+    exported as NETCONVERTER_API_KEY counts as chosen, as it does there.
     """
     key = get_secret(account(server), prompt=False) if auth in ("auto", "key") else ""
     key_source = "api_key_environment" if key and os.environ.get("NETCONVERTER_API_KEY") == key else "api_key_stored"
     key_label = "NETCONVERTER_API_KEY" if key_source == "api_key_environment" else "the API key in the OS credential store"
-    session = _clerk_session() if auth in ("auto", "clerk") else None
+    exported_wins = auth == "auto" and _key_source(key) == "api_key_environment"
+    if exported_wins:  # the sign-in is only named as unused, so reading it may not fail the start
+        session = _probe_clerk_session()
+    else:
+        session = _clerk_session() if auth in ("auto", "clerk") else None
     rest_session = session if session is not None and clerk_allowed(server) else None
     remote_session = session if session is not None and clerk_allowed(mcp_url) else None
+    choice = resolve_principal(auth, key_source=_key_source(key), signed_in=session is not None,
+                               clerk_usable=rest_session is not None and remote_session is not None)
     notes = []
     if session is not None and (rest_session is None or remote_session is None):
         notes.append("your sign-in is only sent to trusted NetConverter hosts; "
@@ -238,7 +356,12 @@ def _choose_mcp_credential(auth: str, server: str, mcp_url: str):
     if auth == "key":
         return (key or None, key or None, key_source if key else "none",
                 notes + [f"credential: {key_label} (--auth key)" if key else "credential: none (--auth key, no API key)"])
-    if auth == "clerk" or (session is not None and rest_session is not None and remote_session is not None):
+    if exported_wins and choice == "api_key_environment":
+        notes.append("credential: NETCONVERTER_API_KEY" + ("; ignoring your Clerk sign-in, as plain commands do "
+                                                           "(unset NETCONVERTER_API_KEY to use the sign-in)"
+                                                           if session is not None else ""))
+        return key, key, key_source, notes
+    if auth == "clerk" or choice == "clerk_session":
         if auth == "auto" and key:
             notes.append(f"credential: Clerk sign-in; ignoring {key_label} (NETCONVERTER_AUTH=key or "
                          "--auth key chooses the key instead)")
@@ -285,12 +408,53 @@ def run_mcp(args):
         options = {"guided": True} if guided else {}
         if rest is None:  # a sign-in made after start is used on the next call, no restart (#21)
             options["credential_loader"] = lambda: choose_mcp_credential(args.auth, args.server, mcp_url)
-        run_stdio(Bridge(args.workspace, args.server, rest, remote, strict=strict,
-                         credential_source=source, level=cap.level, sections=cap.sections,
-                         workspace_level=True, upload_confirm=getattr(args, "upload_confirm", True), **options))
+        bridge = Bridge(args.workspace, args.server, rest, remote, strict=strict,
+                        credential_source=source, level=cap.level, sections=cap.sections,
+                        workspace_level=True, upload_confirm=getattr(args, "upload_confirm", True), **options)
+        previous = catalog.use_server_identities(_bridge_identities(bridge))
+        try:
+            run_stdio(bridge)
+        finally:
+            catalog.use_server_identities(previous)
     finally:
         if remote:
             remote.close()
+
+
+def _bridge_identities(bridge, ttl_s: float = 60.0):
+    """The bridge's answer to "which vendor codes does this server accept?" (#78).
+
+    Asked only for a code the built-in table does not know: one GET /capabilities (no upload,
+    no confirmation); an answer is reused for ``ttl_s`` only for the same credential and sign-in
+    session (the bridge talks to one server). None (the table decides) for a quick pilot key,
+    no sign-in, or a server that cannot be reached.
+    """
+    import time
+    from .api import ExternalClient
+
+    cache = {}
+
+    def identities():
+        value = None
+        try:
+            if bridge.profile()[0] == "external":  # profile() reloads the credential first
+                credential = bridge.rest_credential
+                generation = getattr(bridge, "_credential_generation", None)
+                now = time.monotonic()
+                if (cache and cache["credential"] is credential and cache["generation"] == generation
+                        and now - cache["at"] < ttl_s):
+                    return cache["value"]
+                client = bridge._client(ExternalClient)
+                try:
+                    value = catalog.server_identities(client.capabilities())
+                finally:
+                    client.close()
+                cache.clear()
+                cache.update(at=now, credential=credential, generation=generation, value=value)
+        except Exception:
+            value = None
+        return value
+    return identities
 
 
 def mcp_exposure(args, guided: bool):
@@ -442,6 +606,8 @@ def _connect_one(args, root, ask):
         return
     if not change.can_apply:
         print(change.manual)
+        if getattr(change, "unchanged", False):
+            return  # already connected exactly so: a reconnect is not a failure (#84)
         if CLIENTS.get(args.client) and CLIENTS[args.client].kind == "remote":
             return  # setup steps, not a failure
         raise SystemExit(1)
@@ -844,6 +1010,12 @@ def _main(argv=None):
         client, kind = open_client(credential, args.server)
         c = Controller(Path(args.workspace), client, provider, kind=kind,
                        remote=lambda: remote_for(args.server, credential))
+
+        def identities():  # #78: the server's vendor codes and roles decide codes the table lacks
+            if c.external and not c.catalog.loaded:
+                c.capabilities()
+            return c.catalog.identities()
+        catalog.use_server_identities(identities)
         if args.command in (None, "run"):
             from .tui import Terminal
 

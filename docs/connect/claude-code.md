@@ -24,7 +24,9 @@ For a new connection, this runs
 after showing it. If the user entry already exists, it updates the command and
 workspace atomically, preserving its environment, other servers and settings,
 and keeping the previous config in `.claude.json.bak`. The MCP update preview
-omits existing configuration values. An explicit `CLAUDE_CONFIG_DIR` is respected.
+omits existing configuration values. An explicit `CLAUDE_CONFIG_DIR` is respected, and so
+is a legacy `.config.json` in Claude's config folder, which Claude Code reads instead of
+`.claude.json` when it exists.
 It then offers a second change (Enter accepts): a
 `Read(//<folder>/**)` deny rule in `~/.claude/settings.json`, so Claude Code hands
 configurations to the bridge by path instead of reading their text itself.

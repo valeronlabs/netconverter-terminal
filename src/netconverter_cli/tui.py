@@ -16,6 +16,7 @@ from .api import APIError
 from .branding import header
 from .catalog import label
 from .commands import execute
+from .controller import JobUnavailable
 from .errors import api_error_message
 from .palette import ACCENT, BG, BORDER, DIM, ERROR, FG, MUTED, PANEL, SUCCESS, SURFACE, WARNING
 from .presentation import (activity_line, activity_view, ago, artifacts_view, badge, card,
@@ -67,6 +68,7 @@ class Terminal(App):
         self.busy_label = ''
         self.previous_job_status = None
         self.downloaded_jobs = set()
+        self.unavailable_jobs = set()  # remembered jobs already reported as not visible (#89)
         self.last_status = 'not checked'
         self.last_progress = None
         self.next_after_open = None
@@ -155,6 +157,8 @@ class Terminal(App):
             self.show_error(str(exc))
 
     def show_error(self, message):
+        # Never an empty "Next step" (#89).
+        message = str(message or '').strip() or 'The request did not complete. /help lists the commands; /jobs shows your jobs.'
         self.write(card('Next step', literal(message, FG), 'warning'))
 
     # -- questions -------------------------------------------------------------
@@ -494,6 +498,8 @@ class Terminal(App):
             result = {'error': str(exc) + ' Use /model to retry.'}
         except WorkspaceError as exc:
             result = {'error': str(exc)}
+            if isinstance(exc, JobUnavailable):
+                result['unavailable_job'] = exc.job_id
         except APIError as exc:
             self.connection_error = exc.status in {0, 401, 403} or exc.status >= 500
             # The server's own reason when it sent one (#9); one signed-out sentence for 401.
@@ -529,7 +535,12 @@ class Terminal(App):
             if not quiet:
                 self.write(card('Server capabilities', self.capabilities_view(result)))
         elif 'error' in result:
-            self.show_error(result['error'])
+            unavailable = result.get('unavailable_job')
+            repeat = quiet and unavailable in self.unavailable_jobs  # a background poll says it once
+            if unavailable and unavailable == self.controller.state.get('active_job'):
+                self.mark_unavailable(unavailable)
+            if not repeat:
+                self.show_error(result['error'])
         elif 'help' in result:
             self.write(help_view())
         elif 'jobs' in result:
@@ -623,8 +634,21 @@ class Terminal(App):
                     self.write(activity_line(entry))
             self.bridge_seen = seen
             self.render_context()
-        if self.controller.state.get('active_job') and self.last_status not in FINAL:
-            self.dispatch('/status', quiet=True)
+        job = self.controller.state.get('active_job')
+        if job and self.last_status not in FINAL:
+            # resolve=False: no keyring read or sign-in refresh on the UI thread.
+            reason = self.controller.unavailable_reason(job, resolve=False)
+            if reason is None:
+                self.dispatch('/status', quiet=True)
+            elif job not in self.unavailable_jobs:  # #89: said once, never polled in a loop
+                self.mark_unavailable(job)
+                self.show_error(reason)
+
+    def mark_unavailable(self, job):
+        self.unavailable_jobs.add(job)
+        self.last_status = 'unavailable'
+        self.last_progress = None
+        self.render_status()
 
     def action_refresh(self):
         self.dispatch('/status')

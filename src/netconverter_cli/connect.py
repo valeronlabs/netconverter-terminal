@@ -87,18 +87,30 @@ def _read_json(path: Path):
     return data if isinstance(data, dict) else None
 
 
-def _write_json(path: Path, data: dict) -> None:
+def _write_text(path: Path, text: str, newline: str | None = None) -> None:
+    """Replace ``path`` atomically, keeping a ``.bak`` of what it held; a failure leaves it as it was.
+
+    A symlinked config (a dotfile manager's) is written through the link, which stays a link;
+    a read-only one is refused, never replaced.
+    """
+    if path.is_symlink():
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not os.access(path, os.W_OK):
+        raise RuntimeError(f"{path} is read-only; nothing was changed")
     if path.exists():
         shutil.copy2(path, path.with_name(path.name + ".bak"))
     fd, name = tempfile.mkstemp(prefix=".nc-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, indent=2)
-            stream.write("\n")
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as stream:
+            stream.write(text)
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    _write_text(path, json.dumps(data, indent=2) + "\n")
 
 
 @dataclass
@@ -114,6 +126,8 @@ class Change:
     # Optional extra changes offered after this one applies, each with its own prompt.
     followups: list = field(default_factory=list)
     default_yes: bool = False
+    # Already connected exactly so: nothing to apply, and not a failure (#84).
+    unchanged: bool = False
 
 
 def _diff(path: Path, before, after: dict) -> str:
@@ -135,8 +149,23 @@ class ClientSpec:
     installed: Callable[[], bool] = lambda: True
 
 
+def _claude_config_home() -> Path:
+    directory = os.getenv("CLAUDE_CONFIG_DIR")
+    return Path(directory) if directory else Path.home() / ".claude"
+
+
 def _claude_user_path() -> Path:
-    # Claude relocates .claude.json inside an explicit CLAUDE_CONFIG_DIR.
+    """The file Claude Code keeps user-scope MCP servers in, found the way Claude Code finds it.
+
+    A non-empty legacy ``.config.json`` in Claude's config folder wins (#84: reading
+    ``.claude.json`` instead missed the entry, so `claude mcp add` refused a duplicate);
+    otherwise ``.claude.json`` in CLAUDE_CONFIG_DIR, or in the home folder. An empty legacy
+    file does not hide ``.claude.json`` (Claude Code 2.1.x reads it then only when
+    ``.claude.json`` is missing, and a missing entry goes through `claude mcp add` anyway).
+    """
+    legacy = _claude_config_home() / ".config.json"
+    if legacy.is_file() and legacy.stat().st_size > 0:
+        return legacy
     directory = os.getenv("CLAUDE_CONFIG_DIR")
     return (Path(directory) if directory else Path.home()) / ".claude.json"
 
@@ -173,6 +202,58 @@ def _codex_configured() -> bool:
     return any(_is_ours(e) for e in _codex_servers().values())
 
 
+_TOML_HEADER = re.compile(r"^\s*\[\[?\s*[A-Za-z0-9_.\"' -]+\]\]?\s*(#.*)?$")
+_CODEX_OWN_HEADER = re.compile(rf"^\s*\[\s*mcp_servers\s*\.\s*\"?{SERVER_NAME}\"?\s*\]\s*(#.*)?$")
+_CODEX_KEYS = re.compile(r"^\s*\"?(command|args|env_vars)\"?\s*=")
+
+
+def _codex_update(text: str, values: dict) -> str | None:
+    """``text`` with command/args/env_vars of [mcp_servers.netconverter] set to ``values`` (#84).
+
+    Only those keys change: the table's other keys and sub-tables, every other table, comments
+    and line endings stay as written. None when the table is not one plain ``[...]`` table or
+    the result would parse to anything but that change; the caller then asks for a hand edit.
+    """
+    try:
+        expected = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if _CODEX_OWN_HEADER.match(line.rstrip("\r\n"))]
+    if len(starts) != 1:
+        return None
+    start = starts[0]
+    end = next((i for i in range(start + 1, len(lines)) if _TOML_HEADER.match(lines[i].rstrip("\r\n"))),
+               len(lines))
+    eol = "\r\n" if lines[start].endswith("\r\n") else "\n"
+    body, i = [], start + 1
+    while i < end:
+        if not _CODEX_KEYS.match(lines[i]):
+            body.append(lines[i])
+            i += 1
+            continue
+        for j in range(i + 1, end + 1):  # a value may span lines (a multi-line array)
+            try:
+                tomllib.loads("".join(lines[i:j]))
+                break
+            except tomllib.TOMLDecodeError:
+                continue
+        else:
+            return None
+        i = j
+    header = lines[start] if lines[start].endswith(("\n", "\r")) else lines[start] + eol
+    keys = [f"{name} = {json.dumps(value)}{eol}" for name, value in values.items()]
+    updated = "".join(lines[:start] + [header] + keys + body + lines[end:])
+    table = (expected.get("mcp_servers") or {}).get(SERVER_NAME)
+    if not isinstance(table, dict):
+        return None
+    table.update(values)
+    try:
+        return updated if tomllib.loads(updated) == expected else None
+    except tomllib.TOMLDecodeError:
+        return None
+
+
 def _platform() -> str:
     return sys.platform
 
@@ -196,8 +277,7 @@ def _desktop_configured() -> bool:
 
 
 def _claude_settings_path() -> Path:
-    directory = os.getenv("CLAUDE_CONFIG_DIR")
-    return (Path(directory) if directory else Path.home() / ".claude") / "settings.json"
+    return _claude_config_home() / "settings.json"
 
 
 def read_deny_rule(root: Path) -> str:
@@ -363,6 +443,48 @@ def _plan_json_servers(key: str, title: str, path: Path, entry: dict, done: str)
                   _diff(path, data if path.exists() else None, after), apply=write)
 
 
+def _plan_codex_update(path: Path, existing, exe: str, args: list[str], forward: list[str], block: str) -> Change:
+    """Reconnect Codex: point the existing [mcp_servers.netconverter] at this folder in place (#84)."""
+    title, table = "Codex CLI", f"[mcp_servers.{SERVER_NAME}]"
+
+    def values(current) -> dict:
+        names = current.get("env_vars") if isinstance(current, dict) else None
+        names = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+        return {"command": exe, "args": args, "env_vars": names + [n for n in forward if n not in names]}
+
+    wanted = values(existing)
+    if isinstance(existing, dict) and all(existing.get(k) == v for k, v in wanted.items()):
+        return Change("codex", title, str(path), f"{path} already has {table} for this folder.",
+                      block.strip(), can_apply=False, manual="Nothing to change.", unchanged=True)
+    try:
+        before = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        before = None
+    after = _codex_update(before, wanted) if before is not None else None
+    if after is None:
+        return Change("codex", title, str(path), f"{path} already has {table}, written in a form "
+                      "connect does not rewrite safely.", block.strip(), can_apply=False,
+                      manual=f"Edit {table} in {path} so command, args and env_vars match the block above.")
+
+    def write() -> str:
+        try:  # re-read: never drop a change made since the preview
+            current = path.read_bytes().decode("utf-8")
+            servers = tomllib.loads(current).get("mcp_servers") or {}
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raise RuntimeError(f"{path} can no longer be read as TOML; nothing was changed") from None
+        updated = _codex_update(current, values(servers.get(SERVER_NAME)))
+        if updated is None:
+            raise RuntimeError(f"{path} changed since the preview and cannot be updated safely; "
+                               "nothing was changed")
+        _write_text(path, updated, newline="")
+        return f"Updated {table} in {path} (backup: .bak). Restart Codex."
+    diff = "".join(difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                                        str(path), str(path))).rstrip("\n")
+    return Change("codex", title, str(path),
+                  f"Points {table} in {path} at this folder, keeping its other keys, every other "
+                  "server and setting (backup: .bak).", diff or block.strip(), apply=write)
+
+
 def remote_url() -> str:
     from .remote_mcp import DEFAULT_MCP_URL
     return os.getenv("NETCONVERTER_MCP_URL", DEFAULT_MCP_URL).rstrip("/")
@@ -502,7 +624,12 @@ def plan(key: str, root: Path) -> Change:
                 return "Claude Code: restart it or run /mcp to see the netconverter tools."
             done = subprocess.run([found, *argv[1:]], capture_output=True, text=True, timeout=60)
             if done.returncode != 0:
-                raise RuntimeError((done.stderr or done.stdout or "claude mcp add failed").strip()[:300])
+                message = (done.stderr or done.stdout or "claude mcp add failed").strip()[:300]
+                if "already exists" in message:  # an entry in a file this terminal did not find (#84)
+                    message += (f". Claude Code keeps a '{SERVER_NAME}' entry outside {path}; nothing was "
+                                f"changed. Run `claude mcp remove {SERVER_NAME} -s user`, then "
+                                "`netconverter connect claude-code` again.")
+                raise RuntimeError(message)
             return "Claude Code: restart it or run /mcp to see the netconverter tools."
         return Change(key, "Claude Code", "Claude Code (user scope)",
                       (f"Updates mcpServers.{SERVER_NAME} in {path}, keeping its environment and all "
@@ -589,10 +716,9 @@ def plan(key: str, root: Path) -> Change:
         forward = [*BRIDGE_ENV, "DBUS_SESSION_BUS_ADDRESS"]
         block = (f"\n[mcp_servers.{SERVER_NAME}]\ncommand = {json.dumps(exe)}\n"
                  f"args = {json.dumps(_args(root))}\nenv_vars = {json.dumps(forward)}\n")
-        if SERVER_NAME in _codex_servers():
-            return Change(key, "Codex CLI", str(path), f"{path} already has [mcp_servers.{SERVER_NAME}].",
-                          block.strip(), can_apply=False,
-                          manual=f"Edit that table in {path} if it should point at this folder.")
+        existing = _codex_servers().get(SERVER_NAME)
+        if existing is not None:
+            return _plan_codex_update(path, existing, exe, _args(root), forward, block)
 
         def append() -> str:
             path.parent.mkdir(parents=True, exist_ok=True)

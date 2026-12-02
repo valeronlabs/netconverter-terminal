@@ -38,10 +38,12 @@ def test_signed_in_without_key_uses_the_sign_in(monkeypatch):
     assert cli.rest_credential(PROD, {}) is session
 
 
-def test_stored_key_wins_over_the_sign_in(monkeypatch):
-    monkeypatch.setattr(cli, "_clerk_session", lambda: FakeSession())
+def test_sign_in_wins_over_a_stored_key(monkeypatch):
+    """#99: the bridge's precedence; 0.8.4 and earlier used the stored key first."""
+    session = FakeSession()
+    monkeypatch.setattr(cli, "_clerk_session", lambda: session)
     monkeypatch.setattr(cli, "get_secret", lambda name, prompt=True: "nck_STORED")
-    assert cli.rest_credential(PROD, {}) == "nck_STORED"
+    assert cli.rest_credential(PROD, {}) is session
 
 
 def test_untrusted_server_never_gets_the_sign_in(monkeypatch):
@@ -64,7 +66,7 @@ def test_no_key_and_not_signed_in_says_how_to_connect(monkeypatch):
 
 def test_auth_key_override_keeps_the_key_prompt(monkeypatch):
     monkeypatch.setenv("NETCONVERTER_AUTH", "key")
-    monkeypatch.setattr(cli, "_clerk_session", lambda: pytest.fail("key mode must not load the sign-in"))
+    monkeypatch.setattr(cli, "_clerk_session", lambda: None)  # read only to name an unused sign-in (#99)
     secret = Mock(return_value="nck_TYPED")
     monkeypatch.setattr(cli, "get_secret", secret)
     assert cli.rest_credential(PROD, {}) == "nck_TYPED"
@@ -75,14 +77,19 @@ def test_auth_clerk_override_ignores_a_stored_key(monkeypatch):
     monkeypatch.setenv("NETCONVERTER_AUTH", "clerk")
     session = FakeSession()
     monkeypatch.setattr(cli, "_clerk_session", lambda: session)
-    monkeypatch.setattr(cli, "get_secret", lambda *a, **k: pytest.fail("clerk mode must not read the key"))
+    def no_prompt_key(name, *, prompt=True, label=None):  # read only to name the unused key (#99)
+        assert prompt is False, "clerk mode must not prompt for a key"
+        return "nck_STORED"
+
+    monkeypatch.setattr(cli, "get_secret", no_prompt_key)
     assert cli.rest_credential(PROD, {}) is session
 
 
-def test_workspace_auth_setting_cannot_force_the_sign_in(monkeypatch):
-    monkeypatch.setattr(cli, "_clerk_session", lambda: FakeSession())
+def test_workspace_auth_setting_cannot_choose_the_credential(monkeypatch):
+    session = FakeSession()
+    monkeypatch.setattr(cli, "_clerk_session", lambda: session)
     monkeypatch.setattr(cli, "get_secret", lambda name, prompt=True: "nck_STORED")
-    assert cli.rest_credential(PROD, {"auth": "clerk"}) == "nck_STORED"
+    assert cli.rest_credential(PROD, {"auth": "key"}) is session
 
 
 def test_capabilities_with_sign_in_and_no_env(tmp_path, monkeypatch):

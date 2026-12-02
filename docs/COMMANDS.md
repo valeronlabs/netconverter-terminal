@@ -58,6 +58,26 @@ file. `login` and `whoami` print the store in use. An AI client that starts `net
 mcp` must pass the passphrase variable in the server's `env`. Encryption details and the
 threat model: [PRIVACY.md](PRIVACY.md#encrypted-credential-file-headless-machines).
 
+### Which credential is used
+
+Plain commands, the app and `netconverter mcp` follow one order (#99), so a job submitted
+with `netconverter convert` is visible to your AI client and the other way round:
+
+| `NETCONVERTER_AUTH` | Credential used |
+| --- | --- |
+| `clerk` | Your sign-in (`login --clerk`), only on a trusted NetConverter host |
+| `key` | The API key: `NETCONVERTER_API_KEY` if exported, else the key in the credential store |
+| unset (auto) | 1. `NETCONVERTER_API_KEY` exported in this environment; 2. your sign-in, on a trusted host; 3. the key in the credential store |
+
+An exported `NETCONVERTER_API_KEY` counts as your choice: a script or CI job that exports
+a key keeps that key's account even on a machine that is also signed in. When the other
+kind of credential is present but not used, the command prints one line on stderr naming
+the one in use (stdout and `--json` output are unchanged). `netconverter whoami` reports
+`credential.commands` and `credential.bridge` (the same unless `NETCONVERTER_MCP_AUTH` or
+an untrusted MCP URL differs), and `credential.unused` names a stored key or sign-in that
+is present but ignored; it never prints a key, a key prefix or a token. Until 0.8.4, plain
+commands used a stored key before the sign-in; `NETCONVERTER_AUTH=key` keeps that.
+
 ## Conversion settings
 
 Full API: choose the target; the server applies its defaults for everything else.
@@ -299,9 +319,9 @@ server's strict view; `account` reports which side is enforcing.
 
 Global options go before the subcommand: `netconverter --workspace DIR --server URL …`.
 Environment: `NETCONVERTER_URL`, `NETCONVERTER_PROVIDER`, `NETCONVERTER_MODEL`,
-`NETCONVERTER_AUTH=key` or `=clerk` (force one credential; unset, plain commands use a stored key first, then
-your sign-in, while `mcp` prefers the sign-in and says on stderr which API key it leaves unused;
-`NETCONVERTER_MCP_AUTH` overrides it for `mcp` only), `NETCONVERTER_TRUSTED_HOSTS`, `NETCONVERTER_MCP_VIEW=none|masked|selected|full|strict` (same as `mcp --level`; it can only lower
+`NETCONVERTER_AUTH=key` or `=clerk` (force one credential; unset, see [Which credential is
+used](#which-credential-is-used); `NETCONVERTER_MCP_AUTH` overrides it for `mcp` only), `NETCONVERTER_API_KEY`
+(an API key for this process; unset `NETCONVERTER_AUTH`, it wins over a sign-in), `NETCONVERTER_TRUSTED_HOSTS`, `NETCONVERTER_MCP_VIEW=none|masked|selected|full|strict` (same as `mcp --level`; it can only lower
 the folder's exposure level, and an explicit flag wins),
 `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` (same as `mcp --no-upload-confirm`),
 `NETCONVERTER_NO_UPDATE_CHECK=1` (no daily update check or notice; `account` then reports

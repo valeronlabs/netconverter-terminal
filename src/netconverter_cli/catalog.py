@@ -72,25 +72,78 @@ FIELD_LABELS = {
 }
 
 
+UNSUPPORTED_VENDOR = ("Use a supported vendor code with explicit router or switch identity "
+                      "(`netconverter capabilities` lists the codes this server accepts)")
+
+# #78: who answers "which vendor codes does the connected server accept?". The CLI and the
+# bridge register a callable returning {code: {"device_type", "roles"}} from GET /capabilities
+# (or None when there is no answer: offline, quick pilot key, older server). It is asked only
+# for a code the built-in table does not know, so a vendor the server adds works without a
+# terminal release; the table is the no-network fallback and never widens what the server lists.
+_server_identities = None
+
+
+def use_server_identities(source) -> object:
+    """Register the server-capabilities source (None clears it); returns the previous one."""
+    global _server_identities
+    previous, _server_identities = _server_identities, source
+    return previous
+
+
+def server_identities(caps) -> dict:
+    """{code: {"device_type", "roles"}} for vendors a capabilities answer lists with an explicit device type."""
+    out = {}
+    for item in (caps.get("vendors") if isinstance(caps, dict) else None) or []:
+        if not isinstance(item, dict) or not isinstance(item.get("code"), str):
+            continue
+        kind = item.get("device_type")
+        if kind in DEVICE_TYPES:
+            roles = item.get("roles")
+            out[item["code"]] = {"device_type": kind,
+                                 "roles": [r for r in roles if isinstance(r, str)] if isinstance(roles, list) else []}
+    return out
+
+
+def _identity(code: str) -> tuple[str, str, frozenset | None]:
+    """(canonical code, device type, server roles or None for a built-in identity)."""
+    if not isinstance(code, str):
+        raise ValueError(UNSUPPORTED_VENDOR)
+    canonical = VENDOR_ALIASES.get(code, code)
+    if canonical in VENDOR_IDENTITIES:
+        return canonical, VENDOR_IDENTITIES[canonical], None
+    try:
+        listed = (_server_identities() if _server_identities is not None else None) or {}
+    except Exception:  # no answer is the offline fallback, never a crash
+        listed = {}
+    entry = listed.get(canonical) if isinstance(listed, dict) else None
+    if not isinstance(entry, dict) or entry.get("device_type") not in DEVICE_TYPES:
+        raise ValueError(UNSUPPORTED_VENDOR)
+    return canonical, entry["device_type"], frozenset(entry.get("roles") or ())
+
+
 def device_type_of(code: str) -> str:
-    return VENDOR_IDENTITIES[normalize_vendor(code)]
+    return _identity(code)[1]
 
 
 def normalize_vendor(code: str) -> str:
-    if not isinstance(code, str):
-        raise ValueError("Use a supported vendor code with explicit router or switch identity")
-    canonical = VENDOR_ALIASES.get(code, code)
-    if canonical not in VENDOR_IDENTITIES:
-        raise ValueError("Use a supported vendor code with explicit router or switch identity")
-    return canonical
+    return _identity(code)[0]
 
 
 def submission_vendors(source: str, target: str | None) -> tuple[str, str | None]:
-    source = normalize_vendor(source)
-    if source in TARGET_ONLY:
+    source, source_type, source_roles = _identity(source)
+    # A server-listed code (roles not None) is accepted only in a role the server lists for it.
+    if source in TARGET_ONLY or (source_roles is not None and "source" not in source_roles):
+        if source_roles is not None and "target" not in source_roles:
+            raise ValueError(f"{source} is not listed as a source by the server")
         raise ValueError(f"{source} is a target only; it cannot be a source")
-    target = normalize_vendor(target) if target is not None else None
-    if target and device_type_of(source) != device_type_of(target):
+    if target is None:
+        return source, None
+    target, target_type, target_roles = _identity(target)
+    if target_roles is not None and "target" not in target_roles:
+        if "source" not in target_roles:
+            raise ValueError(f"{target} is not listed as a target by the server")
+        raise ValueError(f"{target} is a source only; it cannot be a target")
+    if source_type != target_type:
         raise ValueError("Source and target must have the same device type")
     return source, target
 
@@ -129,7 +182,7 @@ class Catalog:
                 code = item["code"]
                 vendors[code] = {
                     "name": str(item.get("name") or NAMES.get(code) or code),
-                    "device_type": item.get("device_type") or device_type_of(code),
+                    "device_type": item.get("device_type") or VENDOR_IDENTITIES.get(code),
                     "roles": list(item.get("roles") or []),
                     "input": item.get("input") or "text",
                 }
@@ -198,6 +251,12 @@ class Catalog:
 
     def supports(self, job_type: str) -> bool:
         return job_type in self.job_types
+
+    def identities(self) -> dict | None:
+        """This catalogue as a server-identities answer (#78); None when it is not a full-API one."""
+        if self.profile != "external" or not self.loaded:
+            return None
+        return server_identities({"vendors": [{"code": code, **v} for code, v in self.vendors.items()]})
 
     def describe(self) -> str:
         if self.profile == "quick":

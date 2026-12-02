@@ -45,8 +45,10 @@ netconverter whoami
 netconverter capabilities            # what your credential can convert
 ```
 
-After `login --clerk`, every command and the app use your sign-in; no key and no environment
-variable are needed. A stored API key, if you also have one, is used first.
+After `login --clerk`, every command, the app and the MCP bridge use your sign-in; no key and
+no environment variable are needed. A stored API key, if you also have one, is not used unless
+you set `NETCONVERTER_AUTH=key` (or export `NETCONVERTER_API_KEY`); `netconverter whoami` shows
+which credential is in use ([docs/COMMANDS.md](docs/COMMANDS.md#which-credential-is-used)).
 Credentials live in the macOS Keychain (service **NetConverter Terminal**), never
 in the workspace folder. A 0.1.x Terminal Quick pilot key keeps working with its
 ASA → Palo Alto scope.

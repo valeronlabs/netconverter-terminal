@@ -25,7 +25,9 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -285,6 +287,40 @@ _SECRET_KEY_WORDS = ("password", "passwd", "passphrase", "secret", "psk", "presh
                      "community", "private_key", "auth_key", "authentication_key", "key_string",
                      "md5_key", "shared_key", "api_key", "access_token", "refresh_token", "bearer_token")
 _SECRET_KEY_COMPACT = tuple(word.replace("_", "") for word in _SECRET_KEY_WORDS)
+# #51: credential-bearing "<purpose>_key" names (a substring match, like the list above).
+_SECRET_KEY_COMPACT += tuple(f"{prefix}key" for prefix in (
+    "session", "encryption", "signing", "license", "client", "access", "master", "hmac", "tacacs",
+    "radius", "ntp", "ike", "ipsec", "wpa", "ssh", "server", "enable", "crypto"))
+# #51: generic names that hold a credential when they are the whole field name.
+_SECRET_KEY_EXACT = frozenset({"key", "token", "credential", "credentials", "creds", "authorization",
+                               "cookie", "cookies", "setcookie", "bearer", "passcode", "pwd"})
+# Names ending in "token" are credentials (id_token, session_token, csrf-token) unless
+# they are one of these opaque paging or local-confirmation handles.
+_HANDLE_TOKENS = frozenset({"confirmtoken", "pagetoken", "nextpagetoken", "nexttoken",
+                            "continuationtoken", "resumetoken", "cursortoken", "synctoken"})
+# Numeric metadata about a credential (password_length, api_key_count) is not the credential.
+_NUMERIC_METADATA = re.compile(
+    r"(length|len|count|min|max|age|expiry|expires|lifetime|size|bits|strength|complexity|history|"
+    r"attempts|retries|index|id|version|revision|days|seconds|timeout|ttl|rounds|iterations|"
+    r"level|priority|sequence|seq|number|total)$")
+# Fields that label a name/value pair; their sibling value is a credential when the label names one.
+_PAIR_LABELS = ("key", "name", "field", "attribute", "param", "parameter", "setting", "option", "property",
+                "label", "k", "id")
+# "name" and "id" usually name an object (secret-server, psk-tunnel-1), so they count
+# only on an exact credential name; the other labels exist to name a field.
+_PAIR_EXACT_LABELS = frozenset({"name", "id"})
+# A broad label that describes a credential setting rather than the credential
+# ("password-policy", "password_min_length", "psk-encryption") does not mark its value.
+_LABEL_METADATA = re.compile(
+    r"(policy|policies|profile|complexity|strength|history|type|mode|format|encryption|"
+    r"algorithm|rule|rules|requirement|requirements|length|count|expiry|lifetime|timeout|"
+    r"enabled|required|status)$")  # no short suffixes: "admin" must not read as "min"
+# Both sets hold normalised names (_norm_key: casefolded, no "-", "_", " " or ".").
+_PAIR_VALUES = frozenset({"value", "values", "val", "data", "currentvalue", "default", "defaultvalue",
+                          "raw", "rawvalue", "settingvalue", "v", "content", "text", "secret"})
+# Only an explicit value field makes "key" a pair label rather than a credential field.
+_PAIR_EXPLICIT_VALUES = frozenset({"value", "values", "val", "currentvalue", "defaultvalue",
+                                   "settingvalue"})
 _SECRET_WORDS = (r"pre-shared-key|preshared-key|pre_shared_key|key-string|authentication-key|auth-key|"
                  r"md5-key|passphrase|password|passwd|community|secret|psk")
 _KEYWORD_VALUE = re.compile(
@@ -300,39 +336,299 @@ _NOT_A_VALUE = frozenset({
 _CRYPT = re.compile(r"\$(?:1|2[aby]?|5|6|7|8|9|y|sha1|sha512|md5)\$[^\s\"',;]+")
 _FORTINET_ENC = re.compile(r"\b(ENC)\s+[A-Za-z0-9+/=]{8,}")
 _PANOS_ENC = re.compile(r"-AQ==[A-Za-z0-9+/=]+")
+# A bearer credential echoed in any text (#51). Prose ("Bearer token authentication")
+# has no 16-character credential after the scheme and is left alone.
+_HTTP_AUTH = re.compile(r"(?i)\b(bearer)(\s+)[A-Za-z0-9\-._~+/]{16,}=*")
+# #51 (review of PR #102): "api_key=X", "token: X", "password = 'X'", "--secret=X",
+# '"password": "X"'. Only the name and the separator are matched here (linear: a name
+# starts only where no name character precedes it); _assignment_cuts finds the value.
+# Zero-width and format characters count as name characters ("pass​word=X"), and
+# fullwidth "=" and ":" as separators; _norm_key folds the name before matching.
+_NAME_CHARS = r"\w.\-­​-‏⁠-⁤﻿"
+_ASSIGN = re.compile(rf"(?<![{_NAME_CHARS}])-*([^\W\d][{_NAME_CHARS}]*)"
+                     r"([\"']?[ \t]{0,16}(?::=|=>|==|[:=：＝])[ \t]{0,16})")
+_NON_SPACE = re.compile(r"\S+")
+_QUOTED_MAX = 4096
+# Header forms whose whole remaining line is the credential.
+_HEADER_NAMES = frozenset({"authorization", "proxyauthorization", "cookie", "cookies", "setcookie"})
+_AUTH_SCHEME = re.compile(r"(?i)(?:basic|bearer|digest|negotiate|ntlm|token|api-?key|ssws|hoba|mutual|vapid|"
+                          r"aws4-hmac-sha256|hmac|sharedkey|signature|oauth|kerberos)[ \t]+")
+# Words after a separator that describe a field rather than fill it ("password: required").
+_STATUS_WORDS = frozenset({"required", "optional", "none", "null", "true", "false", "enabled",
+                           "disabled", "not", "is", "are", "was"})
+# Second review of PR #102, measured over the KB, customer docs and engine templates: in
+# free text a bare "name: value" is an identifier label far more often than a credential
+# ("Missing key: ike-gw-1", "snmp-community-acl-not-carried:acl-1", "password_policy:
+# strict"). There the name must end in a credential word, optionally followed by one of
+# these value suffixes; "=" or a quoted value keeps the field-name rule.
+_COLON_EXACT = frozenset({"token", "pwd", "passcode", "bearer"})
+_COLON_WORDS = _SECRET_KEY_COMPACT + ("authtoken", "sessiontoken", "idtoken", "apitoken", "csrftoken",
+                                      "xsrftoken", "secretkey")
+_COLON_SUFFIXES = frozenset({"", "value", "val", "string", "str", "text", "cleartext", "plaintext",
+                             "plain", "encrypted", "hash"})
+# A JSON document inside a string is projected as data when it is at most this long.
+_JSON_TEXT_MAX = 200_000
+_JSON_START = re.compile(r"\s*[\[{]")
+# get_account usage rows label each credential by kind and key-id prefix, never by
+# value: only these exact server forms, in a row that carries a tool_calls count.
+_ACCOUNT_CREDENTIAL_LABEL = re.compile(
+    r"oauth \((?:you|same user as this key|other credential)\)|api key [A-Za-z0-9_-]{1,8}")
+# A JSON Schema property under a credential name (list_operations parameters): only
+# the field's type, numeric bounds and flags are kept; text fields could carry the value.
+_SCHEMA_TYPES = frozenset({"string", "number", "integer", "boolean", "object", "array", "null"})
+_SCHEMA_BOUNDS = frozenset({"minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
+                            "exclusiveMaximum", "multipleOf", "minItems", "maxItems"})
+_SCHEMA_FLAGS = frozenset({"nullable", "readOnly", "writeOnly", "deprecated"})
+_SCHEMA_TEXT = frozenset({"description", "title", "format", "pattern"})
+
+
+# Cyrillic and Greek letters that look like Latin ones, in both cases (#51, review of
+# PR #102): "pаssword" with a Cyrillic "a" must still name a password.
+_CONFUSABLES = str.maketrans(
+    "аАвВеЕёЁкКмМнНоО"
+    "рРсСтТуУхХѕЅіІјЈ"
+    "ԁһԛԝү"
+    "αΑΒεΕΖΗηιΙκΚΜΝν"
+    "οΟρΡτΤυΥχΧϲ",
+    "aabbeeeekkmmhhoo"
+    "ppccttyyxxssiijj"
+    "dhqwy"
+    "aabeezhnii" "kkmnv"
+    "ooppttuyxxc")
+_SEPARATORS = re.compile(r"[-_\s.]")
+
+
+@lru_cache(maxsize=8192)
+def _norm_key(key: str) -> str:
+    """The matching skeleton of a name; the original name is what is emitted.
+
+    NFKC (fullwidth forms), no format or zero-width characters (category Cf), no
+    combining marks, lookalike Cyrillic and Greek letters folded to Latin, casefolded,
+    and no "-", "_", whitespace or ".".
+    """
+    if not key.isascii():
+        key = "".join(ch for ch in unicodedata.normalize("NFKC", key) if unicodedata.category(ch) != "Cf")
+        key = "".join(ch for ch in unicodedata.normalize("NFKD", key) if unicodedata.category(ch) != "Mn")
+        key = key.translate(_CONFUSABLES)
+    return _SEPARATORS.sub("", key.casefold())
 
 
 def _secret_key(key, *, exact: bool = False) -> bool:
     if not isinstance(key, str):
         return False
-    norm = re.sub(r"[-_\s]", "", key.casefold())
+    norm = _norm_key(key)
+    if norm in _SECRET_KEY_EXACT or (norm.endswith("token") and norm not in _HANDLE_TOKENS):
+        return True
     return norm in _SECRET_KEY_COMPACT if exact else any(word in norm for word in _SECRET_KEY_COMPACT)
+
+
+def _secret_number_key(key) -> bool:
+    """A number under a credential name is a credential unless the name says it is metadata."""
+    if not _secret_key(key):
+        return False
+    if _secret_key(key, exact=True):
+        return True
+    # A key with spaces is observed text mapped to a count ({"snmp-server community …": 1}),
+    # not a field name; its own text is redacted separately.
+    return not re.search(r"\s", key) and not _NUMERIC_METADATA.search(_norm_key(key))
+
+
+def _secret_pair_values(value: dict) -> bool:
+    """``{"name": "password", "value": ...}``: the label names a credential, so the value is one.
+
+    ``name`` and ``id`` usually name an object (``secret-server``), so they count only
+    on an exact credential name; the other labels exist to name a field and match broadly.
+    Any label that names a credential is enough (fail closed), and the label's text is
+    matched on the same skeleton as field names (lookalike letters, zero-width characters).
+    """
+    # Every key is normalised the same way as the value-field checks, and every
+    # matching label is inspected, so "Name", "NAME" and "name" in one mapping
+    # cannot hide one another (review of PR #102).
+    for key, named in value.items():
+        label = _norm_key(key) if isinstance(key, str) else None
+        if (label in _PAIR_LABELS and isinstance(named, str)
+                and _secret_key(named, exact=(label in _PAIR_EXACT_LABELS))
+                and not _LABEL_METADATA.search(_norm_key(named))):
+            return True
+    return False
+
+
+@lru_cache(maxsize=8192)
+def _colon_secret_name(norm: str) -> bool:
+    """A normalised name that is a credential label even in a bare ``name: value``."""
+    if norm in _COLON_EXACT:
+        return True
+    for word in _COLON_WORDS:
+        at = norm.rfind(word)
+        if at >= 0 and norm[at + len(word):] in _COLON_SUFFIXES:
+            return True
+    return False
+
+
+def _not_a_value(word: str) -> bool:
+    word = word.strip("\"'").rstrip(".,;:)!?").lower()
+    return not word or word in _NOT_A_VALUE or word in _STATUS_WORDS
+
+
+def _assignment_cuts(text: str) -> list[tuple[int, int]]:
+    """Spans of credential values in ``name=value`` / ``name: value`` text and HTTP headers.
+
+    Only the name and separator are matched by a regular expression; the value span is
+    found by bounded string scans, so no input backtracks. The whole value token is cut
+    (a quoted value up to its closing quote on the same line), never the next line.
+    """
+    cuts: list[tuple[int, int]] = []
+    covered = 0
+    for m in _ASSIGN.finditer(text):
+        start = m.end()
+        if m.start(1) < covered:
+            continue  # inside a value already cut
+        norm = _norm_key(m.group(1))
+        header = norm in _HEADER_NAMES and ":" in m.group(2)
+        if not header and not _secret_key(m.group(1)):
+            continue
+        # Every scan before a cut is bounded, so many names on one line stay linear.
+        near = text.find("\n", start, start + _QUOTED_MAX)
+        near = min(len(text), start + _QUOTED_MAX) if near < 0 else near
+        if header:
+            scheme = _AUTH_SCHEME.match(text, start, near) if norm.endswith("authorization") else None
+            if scheme:
+                start = scheme.end()
+            words = text[start:min(near, start + 256)].split(None, 2)
+            if not words or _not_a_value(words[0]):
+                continue
+            # A credential: after a scheme, a cookie pair, or one token (two with a long
+            # second one); "Authorization: pending review by the board" is prose.
+            if not (scheme or "=" in words[0] or len(words) == 1
+                    or (len(words) == 2 and len(words[1]) >= 12)):
+                continue
+            line_end = text.find("\n", start)
+            line_end = len(text) if line_end < 0 else line_end
+            end = start + len(text[start:line_end].rstrip())
+        else:
+            quote = text[start:start + 1]
+            sep = m.group(2)
+            # "=" or a quoted name ('"x": ...', JSON or a repr) keeps the field-name rule.
+            # A bare "name: value" needs a specific credential name; a quoted value
+            # also allows the exact generic names ('key: "X"', 'credential: "X"').
+            if not any(ch in sep for ch in "=＝\"'") and not (
+                    _colon_secret_name(norm)
+                    or (quote in ("\"", "'") and norm in _SECRET_KEY_EXACT)):
+                continue
+            close = -1
+            if quote in ("\"", "'"):
+                close = text.find(quote, start + 1, near)
+            if close > 0:
+                if _not_a_value(text[start:close + 1]):
+                    continue
+                start, end = start + 1, close  # keep the quotes, cut what is inside
+            else:
+                token = _NON_SPACE.match(text, start)
+                end = token.end() if token else start
+                value = text[start:end]
+                if _not_a_value(value) or (value.isdigit() and _NUMERIC_METADATA.search(norm)):
+                    continue  # status words; numeric metadata such as password_length: 12
+        cuts.append((start, end))
+        covered = end
+    return cuts
 
 
 def _strip_text(text: str) -> str:
     def keyword(m):
         value = m.group(3)
-        if value.strip("\"'").lower() in _NOT_A_VALUE:
+        if value.strip("\"'").lower() in _NOT_A_VALUE or value[:1] in ("=", ":"):
             return m.group(0)
         return f"{m.group(1)}{m.group(2)}{SECRET}"
 
     text = _CRYPT.sub(SECRET, text)
+    text = _HTTP_AUTH.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET}", text)
     text = _PANOS_ENC.sub(SECRET, text)
     text = _FORTINET_ENC.sub(lambda m: f"{m.group(1)} {SECRET}", text)
+    cuts = _assignment_cuts(text)
+    if cuts:
+        parts, last = [], 0
+        for start, end in cuts:
+            parts += [text[last:start], SECRET]
+            last = end
+        parts.append(text[last:])
+        text = "".join(parts)
     return _KEYWORD_VALUE.sub(keyword, text)
 
 
-def strip_secrets(value, depth: int = 0):
-    """Secret values out of any JSON-like value: by key name and by configuration syntax."""
+def _unique_pairs(pairs):
+    """``json.loads`` keeps the last of two equal keys; a projection of that would not
+    see the first value, so a document with a duplicate key is filtered as text."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("duplicate key")
+    return out
+
+
+def _strip_string(text: str, depth: int) -> str:
+    """A JSON object or array encoded as a string is projected as data; other text by syntax."""
+    if len(text) <= _JSON_TEXT_MAX and _JSON_START.match(text):
+        try:
+            parsed = json.loads(text, object_pairs_hook=_unique_pairs)
+        except (ValueError, RecursionError):
+            parsed = None  # not JSON, too deep, or a duplicate key: the text rules apply
+        if isinstance(parsed, (dict, list)):
+            projected = strip_secrets(parsed, depth + 1)
+            return text if projected == parsed else json.dumps(projected)
+    return _strip_text(text)
+
+
+def _schema_type(kind) -> bool:
+    if isinstance(kind, list):
+        return bool(kind) and all(isinstance(k, str) and k in _SCHEMA_TYPES for k in kind)
+    return isinstance(kind, str) and kind in _SCHEMA_TYPES
+
+
+def _credential_property_schema(item):
+    """A schema descriptor under a credential-named property, reduced to fields that hold no value.
+
+    None when anything else is present (default, const, enum, examples, nested schemas):
+    the caller then redacts the whole property.
+    """
+    if not isinstance(item, dict) or not _schema_type(item.get("type")):
+        return None
+    out = {}
+    for field, value in item.items():
+        if field == "type":
+            out[field] = list(value) if isinstance(value, list) else value
+        elif field in _SCHEMA_BOUNDS and type(value) in (int, float):
+            out[field] = value
+        elif field in _SCHEMA_FLAGS and type(value) is bool:
+            out[field] = value
+        elif field in _SCHEMA_TEXT:
+            out[field] = SECRET
+        else:
+            return None
+    return out
+
+
+def _kept_label(key, item, row: dict) -> bool:
+    """A value under a credential name that is known not to be one (review of PR #102)."""
+    return (isinstance(key, str) and _norm_key(key) == "credential" and "tool_calls" in row
+            and isinstance(item, str) and _ACCOUNT_CREDENTIAL_LABEL.fullmatch(item) is not None)
+
+
+def strip_secrets(value, depth: int = 0, _properties: bool = False):
+    """Secret values out of any JSON-like value: by key name and by configuration syntax.
+
+    ``_properties``: ``value`` is the ``properties`` map of a ``"type": "object"`` JSON
+    Schema; a credential-named property keeps only its type, bounds and flags.
+    """
     if depth > 40:
         return "[nested data withheld at depth limit]"
     if isinstance(value, str):
-        return _strip_text(value)
+        return _strip_string(value, depth)
     if isinstance(value, list):
         return [strip_secrets(v, depth + 1) for v in value]
     if isinstance(value, dict):
         out = {}
         key_counts = {}
+        pair_secret = _secret_pair_values(value)
+        has_pair_value = any(isinstance(k, str) and _norm_key(k) in _PAIR_EXPLICIT_VALUES for k in value)
         for key, item in value.items():
             safe_key = _strip_text(key) if isinstance(key, str) else key
             if safe_key != key:
@@ -348,14 +644,26 @@ def strip_secrets(value, depth: int = 0):
                     number += 1
                     safe_key = f"{base} [redacted key {number}]"
                 key_counts[base] = number
-            if ((type(item) in (int, float) and _secret_key(key, exact=True))
+            # A "key" field beside a value field labels a name/value pair; the pair
+            # rule then decides whether the value is a credential.
+            label = (has_pair_value and isinstance(key, str) and _norm_key(key) in _PAIR_LABELS)
+            pair_value = pair_secret and isinstance(key, str) and _norm_key(key) in _PAIR_VALUES
+            if pair_value and item not in (None, "", [], {}) and type(item) is not bool:
+                out[safe_key] = SECRET
+            elif (_properties and _secret_key(key)
+                    and (schema := _credential_property_schema(item)) is not None):
+                out[safe_key] = schema
+            elif not label and not _kept_label(key, item, value) and (
+                    (type(item) in (int, float) and _secret_number_key(key))
                     or (_secret_key(key) and item and isinstance(item, (str, list, dict)))):
                 # A structured value must retain the secrecy of its parent key.
-                # Exact numeric credentials are secrets too; booleans and
-                # numeric metadata such as password_length remain useful.
+                # Numeric credentials are secrets too; booleans and numeric
+                # metadata such as password_length remain useful.
                 out[safe_key] = [SECRET for _ in item] if isinstance(item, list) else SECRET
             else:
-                out[safe_key] = strip_secrets(item, depth + 1)
+                # Schema context only where the parent is itself an object schema.
+                out[safe_key] = strip_secrets(item, depth + 1, isinstance(key, str) and key == "properties"
+                                              and value.get("type") == "object")
         return out
     return value
 
