@@ -320,7 +320,12 @@ def apply_decision(reply) -> str | None:
 
 
 def upload_decision(reply, field: str = "upload") -> str | None:
-    """'accept' / 'decline' / 'cancel' from the client's answer; None when the client could not ask."""
+    """'accept' / 'decline' / 'cancel' from the client's answer; None when the client could not ask.
+
+    ``client_declined`` (#111): accepted without the form's box at all, so the client
+    showed an approve button but not the form. Not a person's yes to the upload and
+    not their no: the bridge asks in the conversation instead.
+    """
     if reply is None:
         return "cancel"  # no answer before the stream ended
     if not isinstance(reply, dict) or "error" in reply:
@@ -331,5 +336,7 @@ def upload_decision(reply, field: str = "upload") -> str | None:
     action = result.get("action")
     content = result.get("content") if isinstance(result.get("content"), dict) else {}
     if action == "accept":
+        if field not in content:
+            return "client_declined"
         return "accept" if content.get(field) is True else "decline"
     return "decline" if action == "decline" else "cancel"

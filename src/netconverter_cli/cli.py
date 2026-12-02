@@ -556,10 +556,27 @@ def remote_for(server, credential):
     return RemoteMCP(url, credential, client_version=__version__)
 
 
+CHECKOUT_MARKERS = (".git", ".hg", ".svn")
+
+
+def _print_workspace(root: Path) -> None:
+    """#113: name the folder the bridge confines the AI client to; warn, never block, on a checkout."""
+    print(f"Workspace folder: {root} (the AI client can only use files inside it; "
+          "to choose another, run netconverter --workspace DIR connect ...)")
+    marker = next((m for m in CHECKOUT_MARKERS if (root / m).exists()), None)
+    if marker:
+        print(f"Warning: this folder looks like a source checkout (it contains {marker}); "
+              "a dedicated folder that holds only your configurations is safer.")
+    print()
+
+
 def run_connect(args, ask=input):
     from .connect import CLIENTS, configured_clients, installed_local_clients, plan
 
     root = Path(args.workspace).resolve()
+    spec = CLIENTS.get(args.client) if args.client else None
+    if not (spec and spec.kind == "remote"):  # a hosted connector reads no local folder
+        _print_workspace(root)
     if getattr(args, "all", False):
         targets = [k for k in installed_local_clients() if CLIENTS[k].title not in configured_clients(root)]
         if not targets:

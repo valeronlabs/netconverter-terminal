@@ -17,6 +17,10 @@ class WorkspaceError(ValueError):
     pass
 
 
+class OutsideWorkspace(WorkspaceError):
+    """The path resolves outside the workspace root (#111: callers name the root and the fix)."""
+
+
 class Workspace:
     def __init__(self, root: Path | str):
         self.root = Path(root).resolve(strict=True)
@@ -26,7 +30,7 @@ class Workspace:
     def _inside(self, path: Path) -> Path:
         resolved = path.resolve()
         if not resolved.is_relative_to(self.root):
-            raise WorkspaceError("Path is outside the workspace")
+            raise OutsideWorkspace("Path is outside the workspace")
         return resolved
 
     def locate(self, filename: str | os.PathLike) -> Path:
