@@ -514,13 +514,14 @@ class Controller:
         """Full API: save the translated config beside the source, then select it."""
         status = self.client.job(job)
         target = status.get("target_vendor")
-        translated = self.client.translated(job)
+        artifact = self.client.translated_artifact(job)
+        translated, filename = artifact if artifact else (None, None)
         if not translated or not target or target == "n/a":
             raise WorkspaceError("This job has no generated configuration yet")
         config = self.state["jobs"].get(job, {}).get("configuration_id")
         source = self.state["configurations"].get(config, {}).get("path")
         parent = self.workspace._inside((self.workspace.root / source).parent) if source else self.workspace.root
-        saved = Workspace(parent).save_artifact(job, "translated.txt", translated,
+        saved = Workspace(parent).save_artifact(job, filename, translated,
                                                 hashlib.sha256(translated).hexdigest())
         result = self._select_local(str(saved.relative_to(self.workspace.root)), target)
         self.state["configurations"][result["configuration_id"]].update(

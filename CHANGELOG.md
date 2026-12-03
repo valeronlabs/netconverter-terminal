@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.7 — 2026-12-03
+
+- A downloaded translated configuration is now saved with the extension of its format
+  (#115): `<job_id>.translated.xml` for Palo Alto XML and Panorama, `<job_id>.translated.json`
+  for Cisco FMC and other JSON output, and `<job_id>.translated.cfg` for other targets. This
+  applies to `netconverter convert` and `download`, the full-screen terminal's `/download`
+  and `/target`, and the MCP bridge's `download` tool.
+- The extension comes from the file name the NetConverter service sends with the download,
+  and only `xml`, `json`, `cfg`, `txt` or `set` is accepted. The service's file name is never
+  used as a path. Against an older service, or for any answer that is not in exactly the
+  expected form, the file is saved as `<job_id>.translated.txt`, as before. A file saved
+  earlier as `.translated.txt` stays where it is; a new download is written next to it.
+- Upload confirmation, workspace confinement and exposure levels and their defaults are
+  unchanged. Qualification is unchanged from 0.8.6.
+
 ## 0.8.6 — 2026-12-02
 
 - An upload through the MCP bridge no longer ends as "declined" when your assistant's app

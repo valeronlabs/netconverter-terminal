@@ -18,6 +18,33 @@ WORKBOOK_FAILURE_CODES = frozenset({"export_failed", "export_stale", "export_siz
 WORKBOOK_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _WORKBOOK_EXPORT_ID = re.compile(r"exp_[a-f0-9]{32}\Z")
 
+# The translated configuration's saved extension (#115). The server names the
+# file ``<job_id>.<ext>`` in Content-Disposition; the client never uses that
+# name as a path. It takes only an allowlisted extension from a plain
+# ``attachment; filename=...`` header of bounded length (no ``filename*``, no
+# separators, no control characters), and otherwise keeps ``txt``.
+TRANSLATED_EXTENSIONS = frozenset({"xml", "json", "cfg", "txt", "set"})
+TRANSLATED_DEFAULT_EXTENSION = "txt"
+_MAX_DISPOSITION = 256
+_DISPOSITION = re.compile(
+    r'attachment[ \t]*;[ \t]*filename=(?:"([A-Za-z0-9._-]{1,128})"|([A-Za-z0-9._-]{1,128}))[ \t]*',
+    re.IGNORECASE | re.ASCII)
+
+
+def translated_extension(disposition) -> str | None:
+    """Allowlisted extension from a server Content-Disposition, else None."""
+    if not isinstance(disposition, str) or len(disposition) > _MAX_DISPOSITION:
+        return None
+    match = _DISPOSITION.fullmatch(disposition.strip(" \t"))
+    if not match:
+        return None
+    name = match.group(1) or match.group(2)
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or ".." in name:
+        return None
+    ext = ext.lower()
+    return ext if ext in TRANSLATED_EXTENSIONS else None
+
 
 def document_export_query(kind, revision=None, expected_document_sha256=None):
     """Fixed file export parameters; no arbitrary URL, path, or document body."""
@@ -522,6 +549,16 @@ class ExternalClient(Client):
 
     def translated(self, job_id: str) -> bytes | None:
         """Translated configuration bytes; None while absent (queued/blocked)."""
+        artifact = self.translated_artifact(job_id)
+        return artifact[0] if artifact else None
+
+    def translated_artifact(self, job_id: str) -> tuple[bytes, str] | None:
+        """``(bytes, artifact filename)``; None while absent (queued/blocked).
+
+        The filename is ``translated.<ext>``: the extension the server names in
+        Content-Disposition when it is allowlisted, else ``translated.txt``
+        (an older server sends no header). Saved as ``<job>.translated.<ext>``.
+        """
         response, request_id = self._send(
             "GET", f"jobs/{self.identifier(job_id)}/translated"
         )
@@ -529,7 +566,8 @@ class ExternalClient(Client):
             return None
         if response.is_error:
             raise self._error(response, request_id)
-        return response.content
+        ext = translated_extension(response.headers.get("content-disposition"))
+        return response.content, f"translated.{ext or TRANSLATED_DEFAULT_EXTENSION}"
 
     def diagram(self, job_id: str, recipe: dict, *, max_bytes=32 * 1024 * 1024) -> bytes:
         """Fixed authenticated endpoint; the expected hash binds revision and view."""
