@@ -41,7 +41,7 @@ jobs:
           echo "$changed"
           # Modules with platform branches, path handling, credential storage, locking or journals;
           # the Windows tests themselves; dependencies and packaging; this workflow.
-          pattern='^(src/netconverter_cli/(_journal_directory|activity|api|clerk|cli|connect|credential_file|credential_lock|credentials|draft_io|errors|license|mcp_server|providers|privacy|setup|windows_draft_io|windows_submission_io|submission_journal|update|workspace|workspace_listing)\.py|tests/test_(windows_|credential|clerk|keyring|issue_58_)|tests/conftest\.py|pyproject\.toml|uv\.lock|scripts/install\.ps1|\.github/workflows/client\.yml)'
+          pattern='^(src/netconverter_cli/(_journal_directory|activity|api|clerk|cli|connect|credential_file|credential_lock|credentials|draft_io|errors|license|mcp_server|providers|privacy|setup|windows_draft_io|windows_submission_io|submission_journal|update|workspace|workspace_listing)\.py|tests/test_(windows_|credential|clerk|keyring|issue_58_|issue_115_)|tests/conftest\.py|pyproject\.toml|uv\.lock|scripts/install\.ps1|\.github/workflows/client\.yml)'
           if echo "$changed" | grep -Eq "$pattern"; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
           else
@@ -71,4 +71,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --group dev
-      - run: uv run pytest tests/test_windows_draft_io.py tests/test_windows_submission_journal.py tests/test_windows_artifact_publication.py tests/test_windows_source_snapshot.py tests/test_credential_transactions_issue_58.py tests/test_issue_58_stale_refresh_logout_races.py tests/test_clerk_recovery_issue_11.py -q
+      - run: uv run pytest tests/test_windows_draft_io.py tests/test_windows_submission_journal.py tests/test_windows_artifact_publication.py tests/test_windows_source_snapshot.py tests/test_credential_transactions_issue_58.py tests/test_issue_58_stale_refresh_logout_races.py tests/test_clerk_recovery_issue_11.py tests/test_issue_115_translated_file_name.py -q

@@ -11,6 +11,17 @@ renaming and refusing reparse points. Neither path overwrites a conflicting
 customer file. Special files and hard links are refused, and existing files
 are compared with a bounded read before an identical download is reused.
 
+Saved names are built by the client: `<job_id>.<artifact>`. The one name
+part the server influences is the translated configuration's extension
+(`<job_id>.translated.<ext>`). The client never uses the server's
+`Content-Disposition` file name as a path; it accepts a plain
+`attachment; filename=...` header of at most 256 characters whose name has only
+`[A-Za-z0-9._-]`, takes the final extension, and keeps it only if it is `xml`,
+`json`, `cfg`, `txt` or `set`. `filename*=`, separators, `..`, control
+characters, other extensions or no header at all give `translated.txt`, the
+name used before the server sent one. Different jobs never share a name, and a
+different existing file is still never overwritten.
+
 Generic downloads permit verified empty files and files up to 100 MiB.
 Guided artifact publication retains its separate 32 MiB ceiling and nonempty
 requirement. Existing identical generic downloads remain reusable, including

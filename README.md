@@ -4,12 +4,12 @@
 
 **Migrate, validate and optimize network configurations from the folder that holds them, with direct file transport for your AI assistant.**
 
-Version 0.8.6. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
+Version 0.8.7. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
 
 NetConverter — by ValeronLabs LLC.
 
 ```text
-◆ NetConverter  v0.8.6                      ● Server   ◆ Bridge claude-code · 2m ago
+◆ NetConverter  v0.8.7                      ● Server   ◆ Bridge claude-code · 2m ago
 ▍ Start
 ▍ /convert    Migrate a configuration to another vendor
 ▍ /validate   Check a configuration before migrating
@@ -117,7 +117,10 @@ from your disk; the hosted connector (ChatGPT on the web, the remote connector f
 `connect chatgpt` or `connect claude-ai`) cannot, so with it upload the file in the portal or
 with the CLI (`netconverter convert FILE ...`) and then give the chat the job ID or file name.
 Results the bridge downloads land in the workspace folder as `<job_id>.<filename>` (or in a
-subfolder of it, when the assistant names one).
+subfolder of it, when the assistant names one). The translated configuration is
+`<job_id>.translated.<ext>`: `xml` for an XML configuration (Palo Alto XML, Panorama), `json` for
+a JSON one (Cisco FMC, Palo Alto SCM), `cfg` for the others, as the server names it (`txt` from a
+server that does not say).
 Then ask your assistant, for example: *"Validate edge-fw.conf and tell me what it finds,"*
 *"Convert it to Palo Alto XML,"* *"Can WEB reach DB on tcp/1433?"*
 

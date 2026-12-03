@@ -164,10 +164,11 @@ def download_external(client, job_id: str, output, *, job=None) -> list:
             saved.append(output.save_artifact(job_id, "evidence.xlsx", workbook,
                                               hashlib.sha256(workbook).hexdigest()))
         return saved
-    translated = client.translated(job_id)
-    if translated:
-        saved.append(output.save_artifact(job_id, "translated.txt", translated,
-                                          hashlib.sha256(translated).hexdigest()))
+    translated = client.translated_artifact(job_id)
+    if translated and translated[0]:
+        content, filename = translated
+        saved.append(output.save_artifact(job_id, filename, content,
+                                          hashlib.sha256(content).hexdigest()))
     saved.append(_save_json(output, job_id, "report.json", client.report(job_id)))
     workbook = client.evidence_workbook(job_id)
     if workbook:
@@ -207,10 +208,11 @@ def download_external_resumable(client, job_id: str, output, *, export_id=None,
                 result.paths = download_external(client, job_id, output, job=job)
                 result.complete = True
                 return result
-            translated = client.translated(job_id)
-            if translated:
-                result.paths.append(output.save_artifact(job_id, "translated.txt", translated,
-                                                        hashlib.sha256(translated).hexdigest()))
+            translated = client.translated_artifact(job_id)
+            if translated and translated[0]:
+                content, filename = translated
+                result.paths.append(output.save_artifact(job_id, filename, content,
+                                                        hashlib.sha256(content).hexdigest()))
             result.paths.append(_save_json(output, job_id, "report.json", client.report(job_id)))
         workbook_started = True
         meta = client.workbook_export(job_id, export_id)
