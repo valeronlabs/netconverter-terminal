@@ -219,7 +219,7 @@ passes it, and the phrase is shown in the prompt, so an assistant with such a sh
 grant itself, exactly as it could raise `privacy level`. Such an assistant can already run
 `netconverter` itself, so the grant adds nothing to it; keep assistants' own shell tools out of the
 folder. The grant is bound to this folder, the server, the credential the bridge uses by default
-(`netconverter mcp` with no `--auth`) and the folder's exposure level at that moment.
+(`netconverter mcp` with no `--auth`) and the folder's exposure setting at that moment.
 
 **What a grant covers.** `submit_file` of a listed file when its current sha256 (recomputed from the
 bytes the bridge uploads), its path, the vendor pair and the job type (`prescan`, `validate` or
@@ -251,13 +251,22 @@ shown. Job options the assistant passes to a covered upload are not part of the 
 
 Everything else is asked exactly as before: another file, changed bytes, another pair or job type,
 `rerun_job`, `apply_mapping_answers`, `start_job`, `start_prescan`, and every upload after the grant
-expires, runs out of uses or is revoked. A sign-in change or an exposure change ends the grant for a
-running bridge (a restarted bridge honours it again while it is still active). A server
+expires, runs out of uses or is revoked. An exposure change (`privacy level` to another level or
+other sections) ends every grant typed before it, used or not, in every bridge and after a restart,
+even when the level is later changed back; `privacy level` naming the level already in force changes
+nothing (#125). A sign-in change that a running bridge sees (another account, a sign-out, a sign-in
+again, or a refreshed browser sign-in) ends the grants that bridge has already used, until it
+restarts; a grant is only honoured under the credential it was typed under (#126). A server
 `approval_required` refusal, the server approval-receipt path and a form you decline are never
 overridden. `--no-upload-confirm` and the `confirm_token` path are unchanged; neither creates a
 grant, and no MCP tool or argument can create, extend or read one.
 
 Grants live in `.netconverter/authorizations.json` (owner-only, replaced atomically, at most 64 kB).
+Create, each use and revoke run one at a time per folder, also across bridge processes: each holds
+`.netconverter/authorizations.lock` from its read to its last write (#125), so a use in progress
+cannot bring back a revoked grant and concurrent uploads never spend more uses than the grant has.
+A use that cannot take the lock within 2 seconds is asked as without a grant; `authorize` and
+`--revoke` wait up to 5 seconds, then refuse and change nothing.
 Every read, write and unlink is anchored to the state folder opened without following links: a
 symbolic link anywhere on the way, a folder not owned by you or writable by others, or a grant or
 audit file that is a link refuses the command and counts as no grant in the bridge; create, each use and

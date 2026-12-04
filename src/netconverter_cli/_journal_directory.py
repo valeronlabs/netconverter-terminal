@@ -1,6 +1,7 @@
 """Descriptor-anchored journal IO; never re-resolve a path after taking a lock."""
 import os
 import stat
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -115,12 +116,21 @@ def remove(directory, name):
     os.fsync(directory)
 
 
+_pause = time.sleep  # the wait between lock attempts; tests observe it
+
+
 @contextmanager
-def lock(directory, name):
+def lock(directory, name, *, timeout=0.0):
+    """Exclusive lock on ``name`` in ``directory``; yields the lock descriptor (None on Windows).
+
+    POSIX retries a busy lock for up to ``timeout`` seconds (default: one attempt).
+    The lock file is never unlinked, so every waiter names the same inode; the
+    lock is released when the descriptor closes, after the body really finished.
+    """
     if os.name == "nt":
         from .windows_submission_io import lock as windows_lock
         with windows_lock(directory, name):
-            yield
+            yield None
         return
     try:
         descriptor = open_regular(directory, name, os.O_RDWR | os.O_CREAT)
@@ -128,10 +138,17 @@ def lock(directory, name):
         raise WorkspaceError("Cannot open submission lock") from None
     try:
         import fcntl
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise WorkspaceError("A submission for this file is already in progress") from None
-        yield
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise WorkspaceError("A submission for this file is already in progress") from None
+                _pause(0.01)
+            except OSError:
+                raise WorkspaceError("A submission for this file is already in progress") from None
+        yield descriptor
     finally:
         os.close(descriptor)

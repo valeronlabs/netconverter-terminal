@@ -18,6 +18,18 @@ replace, never through a symbolic link, size-capped). Every create, use and
 revoke is appended to ``.netconverter/authorization-audit.jsonl``: ids, paths,
 hashes, vendors and counts, never file content or credentials.
 
+Create, spend and revoke run one at a time per state folder, across processes
+(#125): each holds ``.netconverter/authorizations.lock`` (flock, never unlinked)
+from its read to its last write, so a spend cannot write back a revoked grant
+and N spends of a grant with k uses succeed at most k times. A lock that cannot
+be taken is no grant for a spend and a refusal (nothing changed) for create and
+revoke.
+
+A grant records which exposure setting it was typed under (the identity of
+``privacy.json``, which every ``privacy level`` change replaces, and the size of
+``privacy-audit.jsonl``, which every change grows). Any later
+change ends it, used or not, even when the level is changed back (#125).
+
 The bridge only reads grants and spends their uses; nothing a model can call
 creates, extends or reads one. A malformed, oversized, symlinked, foreign-owned
 or group/world-accessible grant file counts as no grant.
@@ -32,6 +44,7 @@ This module is never exposed as a model tool.
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import os
 import secrets
@@ -52,6 +65,9 @@ DEFAULT_MINUTES = 30
 MAX_MINUTES = 120
 DEFAULT_USES = 20
 MAX_USES = 100  # a file claiming more is not a grant
+LOCK_FILE = "authorizations.lock"
+SPEND_LOCK_SECONDS = 2.0  # a bridge upload waits this long, then it is asked as without a grant
+CHANGE_LOCK_SECONDS = 5.0  # create and revoke wait this long, then refuse
 DEFAULT_JOB_TYPES = ("prescan",)
 # Analysis only: a conversion is always asked, never covered (aws#2194, owner decision 2026-12-03).
 GRANTABLE_JOB_TYPES = ("prescan", "validate", "optimize")
@@ -85,6 +101,7 @@ class Grant:
     max_uses: int
     uses_left: int
     user: str = field(default="", compare=False)
+    exposure_stamp: str = ""  # the exposure setting it was typed under; "" matches none (#125)
 
     def active(self, now: float) -> bool:
         return self.uses_left > 0 and self.created_at <= now < self.expires_at
@@ -132,13 +149,17 @@ class Grant:
             raise ValueError("grant times")
         if any(type(data.get(k)) is not int for k in ("max_uses", "uses_left")):
             raise ValueError("grant uses")
+        stamp = data.get("exposure_stamp", "")
+        if not isinstance(stamp, str) or not (stamp in ("", "none") or (len(stamp) == 32
+                                                                     and set(stamp) <= _SHA256_CHARS)):
+            raise ValueError("grant stamp")
         if not (0 <= data["uses_left"] <= data["max_uses"] <= MAX_USES
                 and data["created_at"] < data["expires_at"] <= data["created_at"] + MAX_MINUTES * 60):
             raise ValueError("grant bounds")  # a hand-widened file is not a grant
         return cls(data["grant_id"], data["workspace"], data["server"], data["credential"], data["exposure"],
                    tuple(sections), tuple(pairs), data["source_vendor"], data["target_vendor"],
                    tuple(job_types), float(data["created_at"]), float(data["expires_at"]),
-                   data["max_uses"], data["uses_left"], str(data.get("user") or ""))
+                   data["max_uses"], data["uses_left"], str(data.get("user") or ""), stamp)
 
 
 _GRANT_KEYS = frozenset(Grant.__dataclass_fields__)
@@ -227,8 +248,70 @@ def _read_in(directory) -> list[Grant]:
         raise _Unsafe("the authorization file is not valid") from None
 
 
-def _read_raw(root) -> list[Grant]:
-    """Every well-formed grant, or [] for anything missing, unsafe or malformed (the bridge: no grant)."""
+def _exposure_stamp(directory) -> str:
+    """The identity of the folder's exposure setting, read by dir_fd without following a link.
+
+    ``privacy level`` appends a line to ``privacy-audit.jsonl`` and replaces
+    ``privacy.json`` atomically on every change, and writes neither when the level
+    stays the same. The file's identity alone can repeat after a change and its
+    reversal (ext4 reuses the freed inode; coarse file times can match), so the
+    stamp also covers the audit log's size, which grows on every change.
+    "none": no setting and no change yet.
+    """
+    from .exposure import AUDIT_FILE as exposure_audit
+    from .exposure import STATE_FILE as exposure_file
+
+    parts = []
+    for name in (exposure_file, exposure_audit):
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            parts.append("-")
+            continue
+        except OSError:
+            raise _Unsafe("the exposure setting cannot be checked") from None
+        parts.append(f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}")
+    if parts == ["-", "-"]:
+        return "none"
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+
+
+def _live(directory, grants: list[Grant], now: float) -> list[Grant]:
+    """Unexpired, with uses left, and typed under the exposure setting in force now."""
+    stamp = _exposure_stamp(directory)
+    return [g for g in grants if g.active(now) and g.exposure_stamp == stamp]
+
+
+@contextmanager
+def _exclusive(directory, seconds: float):
+    """Hold the folder's grant lock (#125); _Unsafe when it is busy past ``seconds`` or not safe.
+
+    The lock is a flock on ``authorizations.lock``, opened relative to the state
+    folder descriptor with O_NOFOLLOW (a regular file with one link, owned by you,
+    owner-only) and never unlinked, so every process waits on the same inode. It
+    is released when its descriptor closes, after the last write.
+    """
+    from . import _journal_directory as journal_io
+    from .workspace import WorkspaceError
+
+    acquired = False
+    try:
+        with journal_io.lock(directory, LOCK_FILE, timeout=seconds) as descriptor:
+            acquired = True
+            info = os.fstat(descriptor)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise _Unsafe("the authorization lock is not an owner-only file")
+            yield
+    except WorkspaceError:
+        if acquired:
+            raise
+        raise _Unsafe("the authorization lock is held by another `netconverter authorize` or bridge "
+                      "upload, or is not a regular file") from None
+
+
+def _read_raw(root, live_at: float | None = None) -> list[Grant]:
+    """Every well-formed grant (only the live ones with ``live_at``), or [] for anything missing,
+    unsafe or malformed (the bridge: no grant)."""
     if not supported():
         return []
     path = grant_path(root)
@@ -237,7 +320,8 @@ def _read_raw(root) -> list[Grant]:
     try:
         with _state(root, create=False) as directory:
             try:
-                return _read_in(directory)
+                grants = _read_in(directory)
+                return grants if live_at is None else _live(directory, grants, live_at)
             except _Unsafe as exc:
                 _warn_once(("invalid", str(path)), f"{path}: {exc}; ignoring it")
                 return []
@@ -248,7 +332,7 @@ def _read_raw(root) -> list[Grant]:
 
 def active_grants(root, now: float | None = None) -> list[Grant]:
     now = time.time() if now is None else now
-    return [g for g in _read_raw(root) if g.active(now)]
+    return _read_raw(root, live_at=now)
 
 
 def _write_in(directory, grants: list[Grant]) -> None:
@@ -332,18 +416,21 @@ def create(root, *, server: str, credential: str, exposure: str, exposure_sectio
     Grant.from_json(grant.to_json())  # the same checks the bridge applies
     with _state(root, create=True) as directory:  # the folder is checked before any write
         try:
-            try:
-                kept = [g for g in _read_in(directory) if g.active(now)][-(MAX_GRANTS - 1):]
-            except _Unsafe as exc:
-                if "symbolic link" in str(exc):
-                    raise
-                kept = []  # an invalid file is replaced by a valid one
-            # Audited first: a grant never exists without its line.
-            _audit_in(directory, "create", grant_id=grant.grant_id,
-                      files=[{"path": p, "sha256": h} for p, h in grant.files],
-                      source_vendor=source_vendor, target_vendor=target_vendor, job_types=list(grant.job_types),
-                      expires_at=_iso(grant.expires_at), max_uses=max_uses, exposure=exposure, confirmed="tty")
-            _write_in(directory, [*kept, grant])
+            with _exclusive(directory, CHANGE_LOCK_SECONDS):  # #125: no spend or revoke in between
+                try:
+                    kept = _live(directory, _read_in(directory), now)[-(MAX_GRANTS - 1):]
+                except _Unsafe as exc:
+                    if "symbolic link" in str(exc):
+                        raise
+                    kept = []  # an invalid file is replaced by a valid one
+                grant = replace(grant, exposure_stamp=_exposure_stamp(directory))
+                # Audited first: a grant never exists without its line.
+                _audit_in(directory, "create", grant_id=grant.grant_id,
+                          files=[{"path": p, "sha256": h} for p, h in grant.files],
+                          source_vendor=source_vendor, target_vendor=target_vendor,
+                          job_types=list(grant.job_types), expires_at=_iso(grant.expires_at),
+                          max_uses=max_uses, exposure=exposure, confirmed="tty")
+                _write_in(directory, [*kept, grant])
         except _Unsafe as exc:
             raise AuthorizationError(f"{exc}; no authorization was created") from None
     return grant
@@ -356,25 +443,32 @@ def revoke(root, now: float | None = None) -> int:
     now = time.time() if now is None else now
     with _state(root, create=True) as directory:
         try:
-            active = [g for g in _read_in(directory) if g.active(now)]
-        except _Unsafe:
-            active = []
-        journal_io.remove(directory, GRANT_FILE)  # unlink(name, dir_fd=...) removes a link itself
-        try:
-            for g in active or [None]:
-                _audit_in(directory, "revoke", grant_id=g.grant_id if g else None)
-        except _Unsafe:
-            pass  # the grants are gone; an unsafe audit log is not followed
+            # #125: a spend that already read the file finishes first; none starts until the unlink.
+            with _exclusive(directory, CHANGE_LOCK_SECONDS):
+                try:
+                    active = _live(directory, _read_in(directory), now)
+                except _Unsafe:
+                    active = []
+                journal_io.remove(directory, GRANT_FILE)  # unlink(name, dir_fd=...) removes a link itself
+                try:
+                    for g in active or [None]:
+                        _audit_in(directory, "revoke", grant_id=g.grant_id if g else None)
+                except _Unsafe:
+                    pass  # the grants are gone; an unsafe audit log is not followed
+        except _Unsafe as exc:
+            raise AuthorizationError(f"{exc}; nothing was revoked") from None
     return len(active)
 
 
 def spend(root, grant_id: str, now: float, **fields) -> bool:
-    """Spend one use of an active grant (re-read from disk); False when it is gone, expired or used up."""
+    """Spend one use of a live grant (re-read under the lock); False when it is gone, expired, used up,
+    typed under another exposure setting, or the lock cannot be taken (#125)."""
     try:
-        with _state(root, create=False) as directory:
+        with _state(root, create=False) as directory, _exclusive(directory, SPEND_LOCK_SECONDS):
             grants = _read_in(directory)
+            live = {g.grant_id for g in _live(directory, grants, now)}
             for index, g in enumerate(grants):
-                if g.grant_id == grant_id and g.active(now):
+                if g.grant_id == grant_id and g.grant_id in live:
                     grants[index] = replace(g, uses_left=g.uses_left - 1)
                     _write_in(directory, grants)
                     _audit_in(directory, "use", grant_id=grant_id, uses_left=g.uses_left - 1, **fields)

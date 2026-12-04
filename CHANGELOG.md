@@ -20,6 +20,10 @@
   it. Every grant, use and revoke is recorded in `.netconverter/authorization-audit.jsonl`.
   A grant never covers a conversion: `submit_conversion` and a one-shot convert are asked
   every time, and the assistant cannot create or read a grant.
+  Creating, using and revoking a grant take turns through a lock in `.netconverter`, so
+  an upload in progress cannot bring back a revoked grant and two bridges never spend
+  more uses than it has; changing the exposure level ends every grant made before the
+  change, even if you change it back (#125).
 - `submit_conversion` through the bridge now requires an explicit integer `revision`
   (0 to 10000; 0 is the generated decision document), and its question shows that
   revision and every decision marked skipped. An `acknowledge` list outside the server's
