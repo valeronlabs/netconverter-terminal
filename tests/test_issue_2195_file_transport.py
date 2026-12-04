@@ -62,7 +62,7 @@ def test_large_file_by_path_returns_only_receipt(tmp_path):
     (tmp_path / "large.cfg").write_bytes(content)
     server = UploadServer(content)
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(server))
+                    transport=httpx.MockTransport(server), upload_confirm=False)
     result = bridge.call("submit_file", {"path": "large.cfg", "source_vendor": "cisco_ios_xe_router",
                                           "target_vendor": "juniper_junos_router", "job_type": "prescan"})
     assert result["isError"] is False, result
@@ -130,7 +130,7 @@ def test_bridge_restart_after_ambiguous_queue_reuses_file_and_key(tmp_path):
 
     def bridge():
         return Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                      transport=httpx.MockTransport(handler))
+                      transport=httpx.MockTransport(handler), upload_confirm=False)
 
     args = {"path": "source.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"}
     assert bridge().call("submit_file", args)["isError"] is True
@@ -197,7 +197,7 @@ def test_first_definitive_rejection_allows_corrected_submission(tmp_path):
             return httpx.Response(422, json={"detail": "synthetic invalid options"})
         return response
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(handler))
+                    transport=httpx.MockTransport(handler), upload_confirm=False)
     args = {"path": "source.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"}
     assert bridge.call("submit_file", args)["isError"] is True
     result = bridge.call("submit_file", {**args, "options": {"file_name": "corrected.cfg"}})
@@ -216,7 +216,7 @@ def test_ambiguous_replay_refuses_unknown_or_expired_deadline(tmp_path, started)
             raise httpx.ReadTimeout("synthetic ambiguity", request=request)
         return response
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(handler))
+                    transport=httpx.MockTransport(handler), upload_confirm=False)
     args = {"path": "source.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"}
     assert bridge.call("submit_file", args)["isError"] is True
     path = next((tmp_path / ".netconverter/submissions").glob("*.json"))
@@ -261,7 +261,7 @@ def test_completed_receipt_replay_returns_only_reconstructed_fields(tmp_path):
     (tmp_path / "source.cfg").write_bytes(content)
     server = UploadServer(content)
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(server))
+                    transport=httpx.MockTransport(server), upload_confirm=False)
     args = {"path": "source.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"}
     assert not bridge.call("submit_file", args)["isError"]
     path = next((tmp_path / ".netconverter/submissions").glob("*.json"))
@@ -290,7 +290,7 @@ def test_rejection_never_discards_prior_ambiguity_or_parse_failure(tmp_path, fir
                     else httpx.Response(422, content=b"not-json"))
         return response
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(handler))
+                    transport=httpx.MockTransport(handler), upload_confirm=False)
     args = {"path": "source.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"}
     assert bridge.call("submit_file", args)["isError"]
     if first_ambiguous:
@@ -320,7 +320,7 @@ def test_journal_persistence_failure_never_queues(tmp_path, monkeypatch, failure
     # secure directory handle was opened; no pathname-only helper remains.
     monkeypatch.setattr(journal_io.os, "replace", broken)
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(server))
+                    transport=httpx.MockTransport(server), upload_confirm=False)
     result = bridge.call("submit_file", {"path": "source.cfg", "source_vendor": "cisco_asa",
                                           "job_type": "prescan"})
     assert result["isError"] and "submission_pending" in result["content"][0]["text"]
@@ -364,7 +364,7 @@ def test_malformed_completed_receipt_returns_structured_refusal(tmp_path):
     (tmp_path / "source.cfg").write_bytes(content)
     server = UploadServer(content)
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), None,
-                    transport=httpx.MockTransport(server))
+                    transport=httpx.MockTransport(server), upload_confirm=False)
     args = {"path": "source.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"}
     assert not bridge.call("submit_file", args)["isError"]
     path = next((tmp_path / ".netconverter/submissions").glob("*.json"))

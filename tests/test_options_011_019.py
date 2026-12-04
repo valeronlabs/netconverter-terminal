@@ -49,7 +49,7 @@ def workspace(tmp_path):
 
 
 def bridge(workspace, server):
-    return Bridge(workspace, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(server))
+    return Bridge(workspace, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(server), upload_confirm=False)
 
 
 def submit(b, **arguments):

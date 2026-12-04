@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.8 — 2026-12-04
+
+- The MCP bridge no longer starts a conversion, a job or an upload unasked when your AI
+  assistant's app cannot show forms (#121). It sends nothing and returns
+  `confirmation_required` (reason `client_has_no_forms`) with a single-use `confirm_token`,
+  valid for 10 minutes, and the facts the form would show: the prescan, the decision
+  revision, any decisions marked skipped and a target override for a conversion, or the
+  file, its SHA-256 and the vendor pair for a one-shot convert. The assistant asks you in
+  the conversation and repeats the call with the token only after your yes; one yes sends
+  once. A form request that the app answers with an error is treated the same way. This
+  guards against a silent or accidental start; it cannot stop an assistant that answers
+  for you, because the bridge does not see the conversation.
+- New `netconverter authorize`, typed by you in a terminal: a time-limited grant (30
+  minutes by default, at most 120; 20 uses) that lets the bridge upload the files you list
+  for a prescan (the default), validate or optimize without asking each time. A grant is
+  bound to each file's SHA-256, the vendor pair, the job types, the workspace folder, the
+  server, the credential and the exposure level; `--status` shows it and `--revoke` ends
+  it. Every grant, use and revoke is recorded in `.netconverter/authorization-audit.jsonl`.
+  A grant never covers a conversion: `submit_conversion` and a one-shot convert are asked
+  every time, and the assistant cannot create or read a grant.
+- `submit_conversion` through the bridge now requires an explicit integer `revision`
+  (0 to 10000; 0 is the generated decision document), and its question shows that
+  revision and every decision marked skipped. An `acknowledge` list outside the server's
+  bounds is refused before you are asked.
+- `--no-upload-confirm` (`NETCONVERTER_MCP_UPLOAD_CONFIRM=0`) keeps its meaning: your
+  assistant's own tool approval is the only question for uploads and queued conversions.
+  A confirmation token for a remote tool or a terminal-key upload is now void after the
+  exposure level changes, as full-API upload tokens already were.
+- Workspace confinement and the exposure levels and their defaults are unchanged.
+  Qualification is unchanged from 0.8.7.
+
 ## 0.8.7 — 2026-12-03
 
 - A downloaded translated configuration is now saved with the extension of its format

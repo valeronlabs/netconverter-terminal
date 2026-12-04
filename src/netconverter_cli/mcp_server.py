@@ -35,6 +35,7 @@ from .upload_policy import UploadPolicy
 from .submission_journal import SubmissionJournal, credential_scope
 from .controller import fetch_artifacts
 from .credentials import credential_access_hint, keyring_problem
+from . import authorization as _authorization
 from . import errors, job_options, mcp_workflows
 from . import exposure as _exposure
 from . import mcp_client_features as _features
@@ -164,6 +165,11 @@ PRESCAN_NEXT_STEPS = (
     "The write tools are listed only at exposure level full and where the tenant has them "
     "enabled; account says which.")
 CONFIRM_TTL_S = 600
+# submit_conversion ``acknowledge``, as the server's schema bounds it (aws#2194): checked
+# before the question, so every key the person agrees to skip can be shown.
+MAX_ACKNOWLEDGE = 50
+MAX_ACKNOWLEDGE_CHARS = 120
+MAX_REVISION = 10000  # the server's submit_conversion schema bound
 # A form answered faster than this was not shown to a person (#37: ChatGPT and Claude
 # Code advertise form elicitation but decline at once without rendering it).
 FAST_DECLINE_S = 1.5
@@ -175,6 +181,8 @@ UPLOAD_CONFIRM_ENV = "NETCONVERTER_MCP_UPLOAD_CONFIRM"
 UPLOAD_FLAG_ADVICE = (
     f"they can start the bridge with --no-upload-confirm (or set {UPLOAD_CONFIRM_ENV}=0 in the AI client's MCP "
     "server environment) and restart the client, so the client's own tool approval confirms each upload. "
+    "The flag also removes the bridge's question before every queued conversion or job (submit_conversion, "
+    "apply_mapping_answers, rerun_job, start_job, start_prescan). "
     "That is the user's decision: do not change the MCP server configuration yourself.")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 # Inside "..." none of these is special to cmd.exe or PowerShell; anything else drops the command.
@@ -671,16 +679,28 @@ class Bridge:
         self._prescan_receipts = False
         self.progress = None  # set by the stdio server while a call carries a progressToken
         # Set by the stdio server while submit_file runs for a client with form elicitation (#20):
-        # called with the upload's path/size/hash, returns accept/decline/cancel, or None to proceed.
+        # called with the upload's path/size/hash, returns accept/decline/cancel, or None when the
+        # client answered with an error. None here means the client has no forms: the bridge then
+        # asks in the conversation with a confirm_token (#121), never proceeds unasked.
         self.confirm_upload = None
         # The same for CONFIRM_REMOTE: asked before remote work is queued.
         self.confirm_apply = None
-        # False (--no-upload-confirm, NETCONVERTER_MCP_UPLOAD_CONFIRM=0): never send a form;
-        # the AI client's own tool approval is the confirmation (#37).
+        # False (--no-upload-confirm, NETCONVERTER_MCP_UPLOAD_CONFIRM=0): never send a form or a
+        # token for an upload or a queued conversion (as its CLI help says); the AI client's own
+        # tool approval is the confirmation (#37).
         self.upload_confirm = bool(upload_confirm)
         # In-conversation confirmations (#37): token -> (binding, expiry), single use.
         self._confirm_tokens: dict[str, tuple] = {}
         self._sleep, self._clock = time.sleep, time.monotonic
+        # Scoped upload authorization (aws#2194), confirmed in a terminal by `netconverter authorize`.
+        # The bridge re-reads grants on every covered call and only spends their uses. A grant
+        # covers submit_file for analysis job types only, never a conversion (owner decision
+        # 2026-12-03). The grants this process honoured live in memory; a sign-in or exposure
+        # change ends them for this process.
+        self._wall = time.time
+        self._honoured_grants: set[str] = set()
+        self._void_grants: set[str] = set()
+        self._grant_context: tuple | None = None
         self.client_name = ""  # the AI client's own name from initialize, for the activity log
 
     def list_workspace_files(self, folder=".", limit=50, cursor=None):
@@ -702,6 +722,7 @@ class Bridge:
                 self._view_warned = False
                 self._remote_names.clear()
                 self._confirm_tokens.clear()
+                self._end_grants()
                 if isinstance(self.remote, RemoteMCP):
                     self.remote.sync_login()
         if self.rest_credential is not None or self._credential_loader is None:
@@ -764,14 +785,20 @@ class Bridge:
     # -- local tools -------------------------------------------------------
 
     def _confirm(self, ask, details: dict, binding, token, declined: tuple[str, str], fix: str = "",
-                 command: str | None = None) -> None:
+                 command: str | None = None, *, upload: bool = False) -> None:
         """Proceed, or raise why not: the user's answer in a form, or a token from the conversation (#37).
 
-        ``ask`` is the client's form (None when it has none, or forms are off): its
-        answer is accept, decline, cancel, None (could not ask: proceed) or
-        ``client_declined`` (answered without showing the form). Then the bridge
-        hands out a single-use token bound to this exact call; the assistant asks
-        the user in the conversation and repeats the call with it.
+        ``ask`` is the client's form, None when the client has none or the operator
+        turned forms off (--no-upload-confirm). Its answer is accept, decline,
+        cancel, None (the client answered the form request with an error) or
+        ``client_declined`` (answered without showing the form).
+
+        Without a form the bridge proceeds only when the operator chose
+        --no-upload-confirm (#37/#111; its CLI help covers uploads and queued
+        conversions). Otherwise (no form support, a form request answered with an
+        error, or a form answered unseen) nothing is sent: the bridge hands out a
+        single-use token bound to this exact call, and the assistant asks the user
+        in the conversation and repeats the call with it (#121).
 
         A decline or dismissal stays final (no token), but its result says what the
         user can do if they never saw a dialog (#111): ``fix``, else the bridge flag.
@@ -786,11 +813,28 @@ class Bridge:
                     "invalid_confirm_token",
                     "This confirm_token is unknown, used, expired or for a different call; nothing was "
                     "sent to NetConverter. Call again without confirm_token for a new one, and ask the user.")
+            # One yes sends once (review pass, #121): any other token handed out for this same call
+            # (the assistant asked twice) is void, so a second token cannot send it again.
+            self._confirm_tokens = {k: v for k, v in self._confirm_tokens.items() if v[0] != binding}
             return
+        if ask is None and not self.upload_confirm:
+            return  # the operator's explicit choice: the AI client's own tool approval confirms
         decision = ask(details) if ask is not None else None
-        if decision in (None, "accept"):
+        if decision == "accept":
             return
         code, what = declined
+        if decision is None:  # #121: the client has no forms (or cannot show one): ask in the conversation
+            token = uuid.uuid4().hex
+            self._confirm_tokens[token] = (binding, now + CONFIRM_TTL_S)
+            skip = (" To stop this question for analysis uploads the user can run `netconverter authorize` in "
+                    f"a terminal, or {UPLOAD_FLAG_ADVICE}" if upload else "")
+            raise ToolFailure(
+                "confirmation_required",
+                "This AI client cannot show NetConverter's confirmation form, so nothing was sent to "
+                f"NetConverter. Ask the user in the conversation whether to {what}; only if they say yes, repeat "
+                "the same call with confirm_token set to the token here (single use, valid "
+                f"{CONFIRM_TTL_S // 60} minutes). Do not answer for the user.{skip}",
+                reason="client_has_no_forms", confirm_token=token, expires_in_s=CONFIRM_TTL_S)
         if decision == "client_declined":
             token = uuid.uuid4().hex
             self._confirm_tokens[token] = (binding, now + CONFIRM_TTL_S)
@@ -811,6 +855,59 @@ class Bridge:
             f"{fix}",
             reason="user_declined" if decision == "decline" else "form_dismissed", fix=fix,
             **({"command": command} if command else {}))
+
+    def _end_grants(self) -> None:
+        """Stop honouring every grant this process used (aws#2194)."""
+        self._void_grants |= self._honoured_grants
+        self._honoured_grants.clear()
+        self._grant_context = None
+
+    def _spend_grant(self, token, match, **audit) -> str | None:
+        """The id of a terminal-typed grant covering this call, after spending one use; else None.
+
+        Consulted only where a confirmation would otherwise be asked, by form or by
+        token (#121: a client with no forms too): not with a confirm_token (that
+        path is unchanged), not with --no-upload-confirm (nothing is asked there).
+        Anything uncertain is no grant.
+        """
+        if token is not None or not self.upload_confirm or self.rest_credential is None:
+            return None
+        exposure = self.exposure
+        context = (self._credential_generation, exposure)
+        if self._grant_context is not None and self._grant_context != context:
+            self._end_grants()
+        try:  # the file first: with no grant, no credential is touched
+            now = self._wall()
+            grants = _authorization.active_grants(self.workspace.root, now)
+            if not grants:
+                return None
+            scope = credential_scope(self.rest_credential)
+        except Exception:  # noqa: BLE001 - an unreadable grant or credential is no grant
+            return None
+        want = (str(self.workspace.root), self.server, scope, exposure.level, tuple(exposure.sections))
+        for grant in reversed(grants):
+            if grant.grant_id in self._void_grants or grant.context() != want or not match(grant):
+                continue
+            try:
+                spent = _authorization.spend(self.workspace.root, grant.grant_id, now, **audit)
+            except Exception:  # noqa: BLE001 - a grant that cannot be spent is no grant
+                spent = False
+            if spent:
+                self._honoured_grants.add(grant.grant_id)
+                self._grant_context = context
+                return grant.grant_id
+        return None
+
+    def _upload_grant(self, token, relative, digest, size, job_type, source_vendor, target_vendor) -> str | None:
+        """Uploads for analysis job types only; a one-shot convert is a conversion and is always asked."""
+        if job_type not in _authorization.GRANTABLE_JOB_TYPES:
+            return None
+        return self._spend_grant(
+            token,
+            lambda g: (g.covers_file(relative, digest, job_type) and g.source_vendor == source_vendor
+                       and g.target_vendor == target_vendor),
+            tool="submit_file", path=relative, sha256=digest, bytes=size, job_type=job_type,
+            source_vendor=source_vendor, target_vendor=target_vendor)
 
     def submit_file(self, path=None, source_vendor=None, target_vendor=None, job_type="convert", options=None,
                     confirm_token=None):
@@ -889,7 +986,12 @@ class Bridge:
         relative = str(source_path.relative_to(self.workspace.root))
         details = {"path": relative, "bytes": len(content), "sha256": digest, "job_type": job_type,
                    "source_vendor": source_vendor, "target_vendor": target_vendor}
-        declined = ("upload_declined", f"upload {relative} ({len(content):,} bytes) for {job_type}")
+        route = source_vendor + (f" → {target_vendor}" if target_vendor else "")
+        declined = ("upload_declined", (f"upload {relative} ({len(content):,} bytes, sha256 {digest}) for "
+                                        f"{job_type} ({route})"))
+        if job_type == "convert":  # aws#2194: a conversion's question names the file, hash and pair
+            declined = ("upload_declined", f"upload {relative} ({len(content):,} bytes, sha256 {digest}) and "
+                                           f"convert it {source_vendor} → {target_vendor}")
         root_named = self.exposure.level == "full"
         command = _terminal_command(self.workspace.root if root_named else None, relative, job_type,
                                     source_vendor, target_vendor)
@@ -897,7 +999,8 @@ class Bridge:
 
         def confirm(binding):
             try:
-                self._confirm(self.confirm_upload, details, binding, confirm_token, declined, fix, command)
+                self._confirm(self.confirm_upload, details, binding, confirm_token, declined, fix, command,
+                              upload=True)
             except ToolFailure as exc:  # #111: a refusal leaves a metadata line too
                 self._log("submit_file", path=relative, job_type=job_type, bytes=len(content), sha256=digest,
                           status=exc.code, error=exc.extra.get("reason"))
@@ -919,7 +1022,11 @@ class Bridge:
                         return {**receipt, "replayed": True}
                     first_attempt = not journal.record
                     if first_attempt:
-                        confirm(("submit_file", journal.binding))
+                        # aws#2194: unless a terminal-confirmed grant covers this exact file, pair and
+                        # analysis job type (never a convert).
+                        if self._upload_grant(confirm_token, relative, digest, len(content), job_type,
+                                              source_vendor, target_vendor) is None:
+                            confirm(("submit_file", journal.binding))
                         journal.start()
                     try:
                         result = self._submit_external(content, source_vendor, target_vendor, job_type, options,
@@ -940,8 +1047,14 @@ class Bridge:
             self._log("submit_file", path=relative, source_vendor=source_vendor,
                       target_vendor=target_vendor, **{**out, "job_type": job_type})
             return out
-        # #20/#37: the client's own dialog (or the conversation's yes), before anything is sent
-        confirm(("submit_file", relative, digest, job_type, source_vendor, target_vendor))
+        # #20/#37: the client's own dialog (or the conversation's yes), before anything is sent;
+        # aws#2194: unless a terminal-confirmed grant covers this exact file, pair and analysis job type.
+        if self._upload_grant(confirm_token, relative, digest, len(content), job_type,
+                              source_vendor, target_vendor) is None:
+            # #121: the exposure level is part of the binding here too, as on the full API; and the
+            # options (review pass), so the token is bound to every argument on Quick keys too.
+            confirm(("submit_file", relative, digest, job_type, source_vendor, target_vendor,
+                     json.dumps(options, sort_keys=True, default=str), self.exposure))
         key = uuid.uuid4().hex
         try:
             if kind == "quick":
@@ -1525,10 +1638,14 @@ class Bridge:
                 properties = schema.setdefault("properties", {})
                 if isinstance(properties, dict):
                     properties.setdefault("confirm_token", CONFIRM_TOKEN_SCHEMA)
-                    if name == "rerun_job":
-                        # Bind approval to a job and make an ambiguous retry safe.
-                        required = schema.setdefault("required", [])
-                        for field in ("job_id", "idempotency_key"):
+                    needed = {"rerun_job": ("job_id", "idempotency_key"),  # bind to a job; safe retry
+                              # owner decision 2026-12-03: the question names an explicit revision
+                              "submit_conversion": ("revision",)}.get(name, ())
+                    if needed:
+                        required = schema.get("required")
+                        if not isinstance(required, list):
+                            required = schema["required"] = []
+                        for field in needed:
                             if field not in required:
                                 required.append(field)
                     tool["inputSchema"] = schema
@@ -1630,29 +1747,63 @@ class Bridge:
                     or not _JOB_ID.fullmatch(arguments["job_id"])):
                 return _error_result("invalid_arguments", "Provide an explicit job_id to confirm the exact job to re-run")
             answers = arguments.get("answers")
-            details = {"job_id": str(arguments.get("job_id") or "the selected job"),
+            # #121 review: shown escaped (submit_conversion and rerun_job refuse a non-plain id below).
+            details = {"job_id": str(_features.plain_text(arguments.get("job_id") or None) or "the selected job"),
                        "answers": len(answers) if isinstance(answers, list) else 0}
             if remote_name == "submit_conversion":
-                details.update(tool=remote_name, revision=arguments.get("revision"))
-            what = (f"queue a conversion of {details['job_id']} at decision revision {details['revision']}"
+                # aws#2194 (owner decision 2026-12-03): the question shows the revision and the
+                # decisions marked skipped; the token below is bound to every argument.
+                # Owner decision 2026-12-03 (review pass): the question names an explicit revision.
+                revision = arguments.get("revision")
+                if type(revision) is not int or not 0 <= revision <= MAX_REVISION:
+                    return _error_result(
+                        "invalid_arguments",
+                        f"revision is required: an integer 0-{MAX_REVISION} naming the decision revision to "
+                        "convert (0 = the generated document). Read the current revision with "
+                        "get_decision_document and pass it; nothing was asked or sent to NetConverter")
+                job_id = arguments.get("job_id")
+                if job_id is not None and (not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id)):
+                    return _error_result(
+                        "invalid_arguments",
+                        "job_id is the prescan id (letters, digits, underscores or hyphens; psc_...); nothing "
+                        "was asked or sent to NetConverter")
+                target = arguments.get("target_vendor")
+                if target is not None:
+                    details.update(target_vendor=target)
+                skipped = arguments.get("acknowledge")
+                if skipped is None:
+                    skipped = []
+                if (not isinstance(skipped, list) or len(skipped) > MAX_ACKNOWLEDGE
+                        or any(not isinstance(k, str) or not 1 <= len(k) <= MAX_ACKNOWLEDGE_CHARS for k in skipped)):
+                    return _error_result(
+                        "invalid_arguments",
+                        f"acknowledge is a list of at most {MAX_ACKNOWLEDGE} decision keys (1-{MAX_ACKNOWLEDGE_CHARS} "
+                        "characters each) the user chose to skip; nothing was sent to NetConverter")
+                details.update(tool=remote_name, revision=arguments.get("revision"), acknowledge=list(skipped))
+            what = (f"queue a conversion of {details['job_id']}{_features.target_text(details.get('target_vendor'))} "
+                    f"at {_features.revision_text(details['revision'])} "
+                    f"with {_features.skipped_text(details['acknowledge'])}"
                     if remote_name == "submit_conversion" else
                     f"apply {details['answers']} mapping answer(s) to {details['job_id']} and convert again")
             if remote_name == "rerun_job":
                 details.update(tool=remote_name)
                 what = f"re-run {details['job_id']} on the current engine with its stored source and decisions"
             elif remote_name in {"start_job", "start_prescan"}:
-                details = {key: arguments.get(key) for key in
+                # #121 review: every model-supplied field is shown escaped, in the form and the token message.
+                details = {key: _features.plain_text(arguments.get(key)) for key in
                            ("file_id", "source_vendor", "target_vendor", "device_type")}
                 details.update(tool=remote_name, job_type=("prescan" if remote_name == "start_prescan"
-                                                          else arguments.get("job_type")))
+                                                          else _features.plain_text(arguments.get("job_type"))))
                 route = str(details["source_vendor"])
                 if details["target_vendor"]:
                     route += f" → {details['target_vendor']}"
                 what = (f"start {details['job_type']} for uploaded file {details['file_id']} "
                         f"({details['device_type']}, {route})")
+            # aws#2194: a grant never covers these; every one is asked.
             try:
+                # #121: bound to every argument and to the exposure level in force when it was asked.
                 self._confirm(self.confirm_apply, details,
-                              (remote_name, json.dumps(arguments, sort_keys=True, default=str)), token,
+                              (remote_name, json.dumps(arguments, sort_keys=True, default=str), exposure), token,
                               ("apply_declined", what))
             except ToolFailure as exc:
                 return _error_result(exc.code, str(exc), **exc.extra)
@@ -1662,10 +1813,12 @@ class Bridge:
                 self._reload_credential()
             except (ClerkError, RemoteError) as exc:
                 self._confirm_tokens.clear()
+                self._end_grants()
                 return _error_result("not_signed_in", str(exc))
             current_exposure = self.exposure
             if self._credential_generation != confirmed_generation or current_exposure != exposure:
                 self._confirm_tokens.clear()
+                self._end_grants()
                 return _error_result("approval_context_changed", "The sign-in or workspace privacy changed during confirmation; nothing was queued. Review the current account and tool list, then request fresh approval")
         self._sync_view(exposure)
         if not exposure.strict:

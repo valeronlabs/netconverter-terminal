@@ -830,6 +830,8 @@ def parser():
     add_project_parser(subs)
     from .privacy_cli import add_parser as add_privacy_parser
     add_privacy_parser(subs)
+    from .authorize_cli import add_parser as add_authorize_parser
+    add_authorize_parser(subs)
     subs.add_parser("setup", help="first-run setup: connect to NetConverter and, optionally, a model")
     subs.add_parser("jobs", help="list your NetConverter jobs")
     from .one_shot import add_flags as add_output_flags
@@ -928,6 +930,10 @@ def _main(argv=None):
     args.server = args.server or saved_server or DEFAULT_BASE
     args.provider = args.provider or settings.get("provider")
     args.model = args.model or settings.get("model")
+    if args.command == "authorize":  # terminal only: never reachable from the bridge (aws#2194)
+        from .authorize_cli import run as run_authorize
+
+        raise SystemExit(run_authorize(args))
     if args.command == "login" and args.store:  # this run only; NETCONVERTER_CREDENTIAL_STORE persists it
         os.environ["NETCONVERTER_CREDENTIAL_STORE"] = args.store
     if args.command == "login" and args.key and args.device:

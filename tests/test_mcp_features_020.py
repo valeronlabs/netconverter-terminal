@@ -47,7 +47,7 @@ def test_quick_results_match_their_schemas(workspace, monkeypatch):
     from netconverter_cli import update
 
     monkeypatch.setattr(update, "status", lambda: {"latest": None, "update_available": None})
-    bridge = make_bridge(workspace, QuickServer())
+    bridge = make_bridge(workspace, QuickServer(), upload_confirm=False)  # #121: schemas, not confirmation
     job = structured(bridge, "submit_file", **SUBMIT)["job_id"]
     structured(bridge, "job_status", job_id=job)
     structured(bridge, "wait_for_job", job_id=job, timeout_s=0)
@@ -59,7 +59,7 @@ def test_full_api_results_match_their_schemas(workspace, monkeypatch):
     from netconverter_cli import update
 
     monkeypatch.setattr(update, "status", lambda: {"latest": "9.9.9", "update_available": True})
-    bridge = make_bridge(workspace, ExternalServer())
+    bridge = make_bridge(workspace, ExternalServer(), upload_confirm=False)  # #121: schemas, not confirmation
     job = structured(bridge, "submit_file", **SUBMIT)["job_id"]
     structured(bridge, "job_status", job_id=job)
     structured(bridge, "account")
@@ -163,16 +163,27 @@ def tool_reply(sent):
     return next(m for m in sent if m.get("id") == 2)["result"]
 
 
-def test_without_elicitation_the_upload_proceeds_as_today(workspace):
+def no_forms_token(sent):
+    """#121: a client with no form support is asked in the conversation, never uploaded unasked."""
+    result = tool_reply(sent)
+    payload = json.loads(result["content"][0]["text"])
+    assert result["isError"] is True and payload["error"] == "confirmation_required"
+    assert payload["reason"] == "client_has_no_forms" and payload["confirm_token"]
+    return payload
+
+
+def test_without_elicitation_the_upload_is_asked_in_the_conversation(workspace):
     sent, uploads = session(workspace, {})
     assert not any(m.get("method") == "elicitation/create" for m in sent)
-    assert tool_reply(sent)["isError"] is False and len(uploads) == 1
+    no_forms_token(sent)
+    assert uploads == []
 
 
 def test_url_only_elicitation_is_not_used(workspace):
     sent, uploads = session(workspace, {"elicitation": {"url": {}}})
     assert not any(m.get("method") == "elicitation/create" for m in sent)
-    assert len(uploads) == 1
+    no_forms_token(sent)
+    assert uploads == []
 
 
 def test_accepted_elicitation_uploads(workspace):
@@ -206,10 +217,11 @@ def test_declined_or_dismissed_elicitation_uploads_nothing(workspace, reply):
     assert uploads == []
 
 
-def test_a_client_error_falls_back_to_todays_flow(workspace):
+def test_a_client_error_falls_back_to_the_conversation(workspace):
     error = {"jsonrpc": "2.0", "id": "nc-elicit-1", "error": {"code": -32601, "message": "not supported"}}
     sent, uploads = session(workspace, {"elicitation": {}}, error)
-    assert tool_reply(sent)["isError"] is False and len(uploads) == 1
+    no_forms_token(sent)  # #121: the client cannot show the form, so it is no-forms, not a yes
+    assert uploads == []
 
 
 def test_no_answer_before_the_stream_ends_uploads_nothing(workspace):

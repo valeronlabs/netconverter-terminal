@@ -76,7 +76,7 @@ def test_zip_conversion_uses_opaque_bytes_and_file_receipt_only(tmp_path):
     (tmp_path / "handoff.zip").write_bytes(content)
     server = UploadServer(content)
     bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"),
-                    transport=httpx.MockTransport(server))
+                    transport=httpx.MockTransport(server), upload_confirm=False)
     result = bridge.call("submit_file", {"path": "handoff.zip", "source_vendor": "check_point",
                                          "target_vendor": "palo_alto_set", "job_type": "convert"})
     assert not result["isError"], result
@@ -127,7 +127,7 @@ def test_server_bundle_refusal_is_not_reported_as_conversion_success(tmp_path):
                 "error": {"code": "unprocessable", "message": "Synthetic bundle manifest rejected"}})
         return server(request)
 
-    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(reject))
+    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(reject), upload_confirm=False)
     result = bridge.call("submit_file", {"path": "handoff.zip", "source_vendor": "check_point",
                                          "target_vendor": "palo_alto_set"})
     assert result["isError"]
@@ -153,7 +153,7 @@ def test_source_refusal_contains_no_server_free_text_or_private_fields(tmp_path,
                                "source_config": content.decode()}}})
         return server(request)
 
-    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(reject))
+    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(reject), upload_confirm=False)
     result = bridge.call("submit_file", {"path": "source.cfg", "source_vendor": "cisco_asa",
                                          "target_vendor": "palo_alto_set"})
     assert result["isError"]
@@ -181,7 +181,7 @@ def test_entire_source_workflow_uses_private_error_projection(tmp_path, phase):
                 "error": {"code": "unprocessable", "message": marker}})
         return server(request)
 
-    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(reject))
+    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(reject), upload_confirm=False)
     args = {"path": "handoff.zip", "source_vendor": "check_point", "target_vendor": "palo_alto_set"}
     if phase == "replay":
         assert not bridge.call("submit_file", args)["isError"]

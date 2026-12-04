@@ -13,11 +13,17 @@ def supported():
             and {os.open, os.mkdir, os.rename, os.unlink}.issubset(os.supports_dir_fd))
 
 
+JOURNAL_COMPONENTS = (".netconverter", "submissions")
+
+
 @contextmanager
-def open_directory(root, *, create=False):
+def open_directory(root, *, create=False, components=JOURNAL_COMPONENTS):
+    """``components`` other than the journal's are POSIX only (aws#2194: the state folder itself)."""
     if not supported():
         raise WorkspaceError("Secure submission journaling is unavailable on this platform; "
                              "no upload or job was submitted")
+    if os.name == "nt" and tuple(components) != JOURNAL_COMPONENTS:
+        raise WorkspaceError("Descriptor-anchored state access is unavailable on this platform")
     if os.name == "nt":
         from .windows_submission_io import open_directory as windows_directory
         with windows_directory(root, create=create) as directory:
@@ -33,7 +39,7 @@ def open_directory(root, *, create=False):
         for component in root.parts[1:]:
             current = os.open(component, flags, dir_fd=current)
             descriptors.append(current)
-        for component in (".netconverter", "submissions"):
+        for component in components:
             if create:
                 try:
                     os.mkdir(component, mode=0o700, dir_fd=current)

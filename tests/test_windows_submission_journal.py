@@ -155,8 +155,10 @@ def test_bridge_ambiguous_retry_keeps_key_and_file_without_private_body(tmp_path
         return httpx.Response(200, json={"success": True, "data": data})
 
     def submit():
+        # A journal test, not a confirmation test: the question is off (#121), as
+        # in the other transport tests, so the retry reaches the journal.
         bridge = Bridge(tmp_path, "https://synthetic.invalid/external/v1", StaticCredential(secret),
-                        transport=httpx.MockTransport(server))
+                        transport=httpx.MockTransport(server), upload_confirm=False)
         return bridge.call("submit_file", {"path": "source.cfg", "source_vendor": "cisco_asa",
                                               "job_type": "prescan"})
 

@@ -86,7 +86,7 @@ def test_transport_receipts_exclude_source_and_credentials(tmp_path):
 
     (tmp_path / "synthetic.cfg").write_bytes(content)
     result = Bridge(tmp_path, "https://synthetic.invalid/external/v1", StaticCredential(secret), None,
-                    transport=httpx.MockTransport(handler)).call("submit_file", {
+                    transport=httpx.MockTransport(handler), upload_confirm=False).call("submit_file", {
                         "path": "synthetic.cfg", "source_vendor": "cisco_asa", "job_type": "prescan"})
     assert result["isError"] is False, result
     journal = next((tmp_path / ".netconverter/submissions").glob("*.json"))

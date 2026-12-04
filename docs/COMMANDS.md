@@ -158,6 +158,9 @@ netconverter privacy level none          # verdicts and counts only (lowering ne
 netconverter privacy level full          # raising asks you to type "raise to full" in a terminal
 netconverter privacy level selected --sections nat,routes   # masked plus chosen sections
 netconverter privacy apply --client claude-code   # deny the client's own file tools this folder (diff, then yes)
+netconverter authorize --file edge.cfg --source cisco_asa --target palo_alto_xml   # skip the upload ask for a prescan of this exact file (type "authorize 1 file"); a conversion is always asked
+netconverter authorize --status          # this folder's active grants: files, sha256, pair, uses left, expiry
+netconverter authorize --revoke          # end every grant now; the bridge asks again from its next call
 netconverter update --check              # is a newer release published? (--json for JSON)
 netconverter update                      # verify and install it with uv, after a prompt
 netconverter update --yes                # same, without the prompt
@@ -200,6 +203,71 @@ the folder's level. (3) `--guided` serves at most masked and refuses `none`. (4)
 result as `X-NetConverter-View` on every request and the server applies min(your grant, level):
 `none`/`masked`/`selected` as its strict view, `full` as its default view. Lowering the folder's
 level takes effect on a running bridge's next call; a raise needs the assistant to list tools again.
+
+### Scoped upload authorization (`authorize`)
+
+`netconverter authorize --file PATH [--file PATH ...] --source CODE --target CODE [--job-types
+prescan,validate,optimize] [--minutes N]` lets the assistant connected to this folder upload exactly
+those files for the listed analysis job types without a confirmation form or a `confirm_token` for
+each upload (aws#2194). It shows each file's path, size and sha256, the vendor pair, the job types
+(default `prescan`; `analyze` means `validate`), the exposure level, the server and the expiry
+(default 30 minutes, at most 120; at most 20 uses), and needs the phrase `authorize N file(s)`
+typed in a terminal; from a pipe, a script or an assistant's shell without a terminal it is
+refused (exit 2). The check is that stdin and stdout are a terminal, not proof that a person typed:
+a shell tool that provides a pseudo-terminal (an editor's agent terminal, `script`, `expect`)
+passes it, and the phrase is shown in the prompt, so an assistant with such a shell could create a
+grant itself, exactly as it could raise `privacy level`. Such an assistant can already run
+`netconverter` itself, so the grant adds nothing to it; keep assistants' own shell tools out of the
+folder. The grant is bound to this folder, the server, the credential the bridge uses by default
+(`netconverter mcp` with no `--auth`) and the folder's exposure level at that moment.
+
+**What a grant covers.** `submit_file` of a listed file when its current sha256 (recomputed from the
+bytes the bridge uploads), its path, the vendor pair and the job type (`prescan`, `validate` or
+`optimize`) all match. Each covered upload spends one use and appends a `use` line to the audit log.
+That holds whether the assistant shows forms or has none (#121). With `--no-upload-confirm` nothing is
+asked, so no use is spent.
+
+**What a grant never covers.** A conversion, decisions and skipped decisions (owner decision
+2026-12-03). `--job-types convert` is refused, and a grant file that lists `convert` is not a grant.
+Every conversion is asked once, grant or no grant, by the bridge's form or by the in-conversation
+`confirm_token` (see [Confirmation by client](#confirmation-by-client)). Only with
+`--no-upload-confirm` is the assistant's own tool approval the only question, as for uploads:
+
+- `submit_conversion` shows the job id, the target vendor when the call overrides it, the decision
+  revision and the decisions marked skipped: the `acknowledge` keys and their count, or that none
+  are skipped. The revision must be given: a call without an explicit integer `revision` (0-10000;
+  0 is the generated document) is refused with `invalid_arguments` before anything is asked or
+  sent, and the refusal tells the assistant to read the current revision with
+  `get_decision_document`. A job id other than letters, digits, `_` and `-` is refused the same
+  way. The bridge refuses an `acknowledge` outside the server's bounds (a list of at most 50 keys
+  of 1-120 characters) before asking, so every key can be shown.
+- `submit_file` with job type `convert` shows the file, its full sha256 and the vendor pair.
+
+The single-use `confirm_token` handed out when the client cannot show the form is bound to every
+argument of that call: a token issued for one revision, one `acknowledge` list, one file content or
+one pair is refused for another. The bridge does not confirm `propose_operations` (terminal #81),
+grant or no grant, so the conversion question is where the revision and the skipped decisions are
+shown. Job options the assistant passes to a covered upload are not part of the grant.
+
+Everything else is asked exactly as before: another file, changed bytes, another pair or job type,
+`rerun_job`, `apply_mapping_answers`, `start_job`, `start_prescan`, and every upload after the grant
+expires, runs out of uses or is revoked. A sign-in change or an exposure change ends the grant for a
+running bridge (a restarted bridge honours it again while it is still active). A server
+`approval_required` refusal, the server approval-receipt path and a form you decline are never
+overridden. `--no-upload-confirm` and the `confirm_token` path are unchanged; neither creates a
+grant, and no MCP tool or argument can create, extend or read one.
+
+Grants live in `.netconverter/authorizations.json` (owner-only, replaced atomically, at most 64 kB).
+Every read, write and unlink is anchored to the state folder opened without following links: a
+symbolic link anywhere on the way, a folder not owned by you or writable by others, or a grant or
+audit file that is a link refuses the command and counts as no grant in the bridge; create, each use and
+revoke are appended to `.netconverter/authorization-audit.jsonl` (ids, paths, sha256, vendors,
+counts; never file content or credentials). `--status` lists active grants; `--revoke` removes them
+and works from scripts. macOS and Linux only for now; on Windows the bridge asks as before.
+
+**Residual risk.** The grant file has no MAC: an assistant that has its own shell with write access
+to the folder could forge one, the same exposure `privacy.json` has. Keep assistants' own file and
+shell tools out of the folder (`privacy apply`). Keyring-bound signing is the planned follow-up.
 
 `privacy apply --client CLIENT` keeps the client's own file tools out of the folder, so a
 configuration reaches the model only through the bridge: `claude-code` (`Read(//<folder>/**)` and
@@ -248,30 +316,71 @@ delays a command; its result is cached in your user cache folder.
 | `download(job_id, dest_dir=".")` | Saved file names, sizes and SHA-256. The translated configuration is saved as `<job_id>.translated.<ext>` with the extension the server names (`xml`, `json`, `cfg`; `txt` when it names none) |
 
 Every local tool declares an `outputSchema` for its `structuredContent` (error results carry
-none). When the assistant advertises form elicitation in `initialize` (Claude Code, Codex, Cursor
-CLI), `submit_file` first asks in the assistant's own dialog: "Upload <path> (<bytes>, SHA-256 …) to
-NetConverter for <job type>?". Accept uploads; Decline or a dismissed dialog sends nothing and the
-tool returns `upload_declined` (`reason`: `user_declined` or `form_dismissed`). Without elicitation,
-or when the assistant answers the request with an error, the upload proceeds after the assistant's
-own tool approval, as before. The dialog shows the path, size and hash only, never the file's text.
-`apply_mapping_answers` and `submit_conversion` ask the same way before a conversion is queued
-(`apply_declined`).
+none).
 
-Some assistants (ChatGPT, Claude Code) advertise form elicitation but decline without showing the
-form. A decline or dismissal that comes back within 1.5 seconds is treated as the client's, not
-yours, and so is an accept that carries no `upload` box at all (the client showed an approve
-button but not the form, #111): nothing is sent, the tool returns `confirmation_required`
-(`reason: client_declined_form`) with a single-use `confirm_token` bound to that exact call
-(10 minutes), and the bridge sends no more forms in that session. The assistant asks you in the
-conversation; only on your yes does it repeat the call with `confirm_token`. An accept with the box
-unticked stays a decline. Every `upload_declined` result carries a `fix` (#111): if you never saw a
-dialog, run the matching `netconverter convert|validate|optimize <file>` command it gives in a
-terminal (also in `command`; every name is quoted for the shell, a name starting with `-` gets `./`,
+### Confirmation by client
+
+The bridge asks you before `submit_file` uploads a file, and before `submit_conversion`,
+`apply_mapping_answers`, `rerun_job`, `start_job` or `start_prescan` queue work. How it asks depends
+on your assistant.
+
+**It shows the form.** When the assistant advertises form elicitation in `initialize` (Claude Code,
+Codex, Cursor CLI), the bridge asks in the assistant's own dialog, for example "Upload <path>
+(<bytes>, SHA-256 …) to NetConverter for <job type>?". Accept sends; Decline or a dismissed dialog
+sends nothing and the tool returns `upload_declined` or `apply_declined` (`reason`: `user_declined`
+or `form_dismissed`); an accept with the box unticked is a decline too. The dialog shows the path,
+size and hash only, never the file's text.
+
+**It answers the form without showing it.** Some assistants (ChatGPT, Claude Code) advertise form
+elicitation but decline without showing the form. A decline or dismissal that comes back within 1.5
+seconds is treated as the client's, not yours, and so is an accept that carries no `upload` box at
+all (the client showed an approve button but not the form, #111): nothing is sent, the tool returns
+`confirmation_required` (`reason: client_declined_form`) with a single-use `confirm_token` bound to
+that exact call (10 minutes), and the bridge sends no more forms in that session. The assistant asks
+you in the conversation; only on your yes does it repeat the call with `confirm_token`.
+
+**It has no forms.** The assistant does not advertise form elicitation (or only URL mode), or answers
+the form request with an error (#121). Nothing is sent: the tool returns `confirmation_required`
+(`reason: client_has_no_forms`) with a single-use `confirm_token` and a message naming what would be
+sent, the same facts the form shows: for `submit_conversion` the prescan id, the decision revision,
+the decisions marked skipped and any target override; for a one-shot convert the file, its sha256
+and the vendor pair; for an analysis upload the file, its sha256, the job type and the vendors; for
+`rerun_job`, `apply_mapping_answers`, `start_job` and `start_prescan` the job or uploaded file and
+the route. The assistant asks you in the conversation and repeats the call with `confirm_token` only
+after your yes. Earlier releases sent the call unasked here, leaving the assistant's own tool
+approval as the only question.
+
+The token is the same in both conversation cases: single use, valid 10 minutes, bound to every
+argument of the call and to the exposure level in force (for an upload: the file's path, sha256, job
+type, vendors and options; on the full API also the server and the credential), void after a
+sign-in or exposure change, and refused together with an approval receipt. One yes sends once: when a
+token is used, any other token handed out for the same call is void. A call that returns a token has sent nothing. **What the token guards against, and what it
+does not:** it depends on the assistant asking you. It stops a silent or accidental start, because
+the assistant has to make a second call carrying the token; it does not stop an assistant that will
+not ask or that answers for you, because the bridge cannot see the conversation. Your assistant's own
+tool-approval prompt, where it has one, is the other check.
+
+What the bridge still sends without asking:
+
+| Case | `submit_file` (any job type) | `submit_conversion`, `apply_mapping_answers`, `rerun_job`, `start_job`, `start_prescan` |
+| --- | --- | --- |
+| `--no-upload-confirm` / `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` | sent; the assistant's own tool approval is the only question | sent; the assistant's own tool approval is the only question (the flag covers "an upload or a queued conversion") |
+| A `netconverter authorize` grant covers the file | sent for `prescan`, `validate`, `optimize`, one use spent; `convert` is asked | never covered: asked |
+| `submit_conversion` with a server approval receipt (`draft_id`, `approval_ref`) | — | sent; the portal review is the approval |
+
+Every `upload_declined` result carries a `fix` (#111): if you never saw a dialog, run the matching
+`netconverter convert|validate|optimize <file>` command it gives in a terminal (also in `command`; every name is quoted for the shell, a name starting with `-` gets `./`,
 and no command is given for a name with a control character, or on Windows a name with shell
 characters), or start the bridge with `--no-upload-confirm`; that choice is yours, and the
-assistant is told not to change its MCP configuration itself. To skip forms entirely and rely
-on the assistant's own tool approval, start the bridge with `netconverter mcp --no-upload-confirm`
-(or set `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` in the assistant's MCP server environment).
+assistant is told not to change its MCP configuration itself.
+
+`netconverter mcp --no-upload-confirm` (or `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` in the assistant's MCP
+server environment) is the operator's explicit choice to rely on the assistant's own tool approval
+for everything the bridge would otherwise ask, including conversions: with it the bridge sends no form
+and no `confirm_token` in any of the three client cases, for uploads, `submit_conversion`,
+`apply_mapping_answers`, `rerun_job`, `start_job` and `start_prescan` alike. It is the one case in
+which the bridge itself does not ask before a conversion. Without the flag, every client case is
+asked: by the form, or by the in-conversation token.
 
 A declined, dismissed or refused `submit_file` writes one metadata line to
 `.netconverter/bridge.jsonl` (tool, relative path, size, SHA-256, `status` = the error code,
