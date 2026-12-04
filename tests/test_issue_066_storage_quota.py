@@ -31,7 +31,7 @@ def test_actual_mcp_upload_refusal_explains_storage_without_resubmission(tmp_pat
                                      "fields": ["source_vendor"]}}})
         return server(request)
 
-    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(refuse))
+    bridge = Bridge(tmp_path, SERVER, StaticCredential("nck_synthetic"), transport=httpx.MockTransport(refuse), upload_confirm=False)
     result = bridge.call("submit_file", {"path": "source.cfg", "source_vendor": "cisco_asa",
                                          "target_vendor": "palo_alto_set", "job_type": "convert"})
     assert result["isError"] is True

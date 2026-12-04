@@ -6,13 +6,17 @@
   it works from summaries and will not get configuration content.
 * Elicitation: when the client advertises form elicitation in ``initialize``, the
   bridge asks "Upload <file> to NetConverter?" in the client's own dialog before
-  ``submit_file`` sends anything. Without it (or when the client answers the
-  request with an error) the upload proceeds as before, after the client's own
-  tool approval; a decline or a dismissed dialog sends nothing.
+  ``submit_file`` sends anything (and the same before a queued conversion or job).
+  Without it (or when the client answers the request with an error) nothing is
+  sent: the bridge returns ``confirmation_required`` with a single-use token for
+  the assistant to ask in the conversation (#121). Only --no-upload-confirm leaves
+  the client's own tool approval as the only question. A decline or a dismissed
+  dialog sends nothing.
 """
 
 from __future__ import annotations
 
+import json
 import re
 
 from .exposure import LEVELS, SECTIONS
@@ -257,12 +261,56 @@ def form_elicitation(capabilities) -> bool:
     return "form" in elicitation or not ({"form", "url"} & set(elicitation))
 
 
+_PLAIN_KEY = re.compile(r"[A-Za-z0-9_.:/@+-]+")
+
+
+def revision_text(revision) -> str:
+    """The decision revision a conversion question names (aws#2194)."""
+    # The bridge refuses a submit_conversion without an explicit integer revision before asking
+    # (owner decision 2026-12-03); anything else here is shown escaped, never as form text.
+    if type(revision) is int:
+        return f"decision revision {revision}"
+    return f"decision revision {json.dumps(revision, ensure_ascii=True, default=str)[:40]} (not a number)"
+
+
+def target_text(target) -> str:
+    """A target_vendor override the conversion carries, shown escaped; empty when none (review pass)."""
+    if target is None:
+        return ""
+    return f" to {target if isinstance(target, str) and _PLAIN_KEY.fullmatch(target) else json.dumps(target, ensure_ascii=True, default=str)[:80]}"
+
+
+def plain_text(value, limit: int = 80):
+    """A model-supplied value a question shows: a plain key as is, anything else escaped (#121 review).
+
+    None stays None (an absent field). Used for the job id, file id, device type,
+    vendors and job type of apply_mapping_answers, start_job and start_prescan, so a
+    crafted value cannot add lines or instructions to the form or the token message.
+    """
+    if value is None or (isinstance(value, str) and _PLAIN_KEY.fullmatch(value)):
+        return value
+    return json.dumps(value, ensure_ascii=True, default=str)[:limit]
+
+
+def skipped_text(keys) -> str:
+    """The decisions marked skipped (``acknowledge``), every key shown; odd characters escaped."""
+    keys = list(keys or ())
+    if not keys:
+        return "no decision marked skipped"
+    shown = ", ".join(k if _PLAIN_KEY.fullmatch(k) else json.dumps(k, ensure_ascii=True) for k in keys)
+    return f"{len(keys)} decision{'' if len(keys) == 1 else 's'} marked skipped: {shown}"
+
+
 def upload_request(details: dict, protocol: str) -> dict:
     """elicitation/create params for the upload confirmation: path, size and hash, never content."""
     route = details["source_vendor"] + (f" → {details['target_vendor']}" if details.get("target_vendor") else "")
     message = (f"Upload {details['path']} ({details['bytes']:,} bytes, SHA-256 {details['sha256'][:12]}…) to "
                f"NetConverter for {details['job_type']} ({route})? The file goes directly to NetConverter; "
                "its text is not shown to the assistant.")
+    if details["job_type"] == "convert":  # a conversion: the full hash and the pair (aws#2194)
+        message = (f"Upload {details['path']} ({details['bytes']:,} bytes, SHA-256 {details['sha256']}) and "
+                   f"convert it {route}? NetConverter queues the conversion at once. The file goes directly to "
+                   "NetConverter; its text is not shown to the assistant.")
     params = {"message": message, "requestedSchema": {
         "type": "object",
         "properties": {"upload": {"type": "boolean", "title": "Upload to NetConverter",
@@ -279,11 +327,12 @@ def apply_request(details: dict, protocol: str) -> dict:
     title = "Queue the new conversion"
     description = "Apply these decisions and convert again now"
     if details.get("tool") == "submit_conversion":
-        revision = details.get("revision")
-        message = (f"Convert prescan {details['job_id']} with decision revision "
-                   f"{revision if type(revision) is int else '(as given)'}? NetConverter queues the "
-                   "conversion as a new job with the decisions you recorded; your configuration is not "
-                   "shown to the assistant.")
+        # aws#2194: never covered by a grant; the person sees the revision and every skipped decision.
+        message = (f"Convert prescan {details['job_id']}{target_text(details.get('target_vendor'))} at "
+                   f"{revision_text(details.get('revision'))}, with "
+                   f"{skipped_text(details.get('acknowledge'))}? NetConverter queues the conversion as a new "
+                   "job with the decisions recorded in that revision; your configuration is not shown to the "
+                   "assistant.")
     elif details.get("tool") == "rerun_job":
         message = (f"Re-run job {details['job_id']} on the current engine? NetConverter queues a new "
                    "conversion with the same stored source, options and decisions; your configuration "

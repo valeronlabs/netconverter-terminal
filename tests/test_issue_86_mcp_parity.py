@@ -150,16 +150,21 @@ def test_only_advertised_tools_can_queue_and_server_refusals_remain_errors(tmp_p
 
 
 @pytest.mark.parametrize("name", WRITES)
-def test_no_form_client_keeps_existing_approval_mode_and_retry_key(tmp_path, name):
+def test_no_form_client_is_asked_in_the_conversation_and_keeps_the_retry_key(tmp_path, name):
     bridge, remote = make_bridge(tmp_path)
     call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": name, "arguments": WRITES[name]}}
     sent = run(bridge, call, capabilities={})
     assert not any(m.get("method") == "elicitation/create" for m in sent)
-    assert reply(sent, 2)["status"] == "queued"
+    # #121: no form support no longer means unasked; nothing is queued without the user's yes.
+    pending = reply(sent, 2)
+    assert pending["error"] == "confirmation_required" and pending["reason"] == "client_has_no_forms"
+    assert not remote.calls
+    assert not bridge.call(name, {**WRITES[name], "confirm_token": pending["confirm_token"]})["isError"]
     assert remote.calls == [(name, WRITES[name])]
     # Server admission owns deduplication; the bridge never generates a new retry key.
-    assert not bridge.call(name, dict(WRITES[name]))["isError"]
+    token = payload(bridge.call(name, dict(WRITES[name])))["confirm_token"]
+    assert not bridge.call(name, {**WRITES[name], "confirm_token": token})["isError"]
     assert remote.calls == [(name, WRITES[name])] * 2
 
 

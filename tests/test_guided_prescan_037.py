@@ -70,7 +70,7 @@ def remote_calls(remote_server):
 # -- prescan ---------------------------------------------------------------------
 
 def test_prescan_stops_at_a_psc_job_and_names_the_guided_tools(workspace):
-    bridge, upstream, _ = bridge_for(workspace)
+    bridge, upstream, _ = bridge_for(workspace, upload_confirm=False)  # #121: the result, not the question
     result = bridge.call("submit_file", dict(PRESCAN))  # no target_vendor: optional for a prescan
     out = result["structuredContent"]
     assert result["isError"] is False, result
@@ -92,13 +92,13 @@ def test_prescan_and_account_results_match_their_output_schemas(workspace):
 
     schemas = {t["name"]: t["outputSchema"] for t in LOCAL_TOOLS}
     for level in ("full", "masked"):
-        bridge, _, _ = bridge_for(workspace, level=level)
+        bridge, _, _ = bridge_for(workspace, level=level, upload_confirm=False)  # #121: schemas only
         jsonschema.validate(bridge.call("submit_file", dict(PRESCAN))["structuredContent"], schemas["submit_file"])
         jsonschema.validate(bridge.call("account", {})["structuredContent"], schemas["account"])
 
 
 def test_prescan_with_a_target_and_file_name(workspace):
-    bridge, upstream, _ = bridge_for(workspace)
+    bridge, upstream, _ = bridge_for(workspace, upload_confirm=False)  # #121: the body, not the question
     result = bridge.call("submit_file", {**PRESCAN, "target_vendor": "palo_alto_xml",
                                          "options": {"file_name": "edge.cfg"}})
     assert result["isError"] is False, result
@@ -185,7 +185,8 @@ def test_submit_conversion_asks_first_and_the_answer_decides(workspace):
     seen = []
     bridge.confirm_apply = lambda details: seen.append(details) or "accept"
     assert bridge.call("submit_conversion", dict(CONVERT))["isError"] is False
-    assert seen == [{"tool": "submit_conversion", "job_id": "psc_0123456789ab", "answers": 0, "revision": 2}]
+    assert seen == [{"tool": "submit_conversion", "job_id": "psc_0123456789ab", "answers": 0, "revision": 2,
+                     "acknowledge": []}]  # aws#2194: the question shows the skipped decisions
     assert remote_calls(remote_server)[-1] == {"name": "submit_conversion", "arguments": CONVERT}
     bridge.confirm_apply = lambda details: "decline"
     out = payload(bridge.call("submit_conversion", dict(CONVERT)))

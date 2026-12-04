@@ -132,6 +132,56 @@ granting approval. Host support determines resource attachment and slash-command
 naming. The existing protocol versions remain; no new TTL extension is advertised.
 Tool schemas conform to the [MCP 2025-11-25 tools contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
 
+## Scoped upload authorization (aws#2194)
+
+Outside `--guided`, `netconverter authorize` (terminal only, typed phrase; see
+[COMMANDS.md](COMMANDS.md#scoped-upload-authorization-authorize)) records a grant for exact files
+(relative path and sha256), one source and one target vendor, analysis job types (`prescan`,
+`validate`, `optimize`; default `prescan`), a 30-minute default expiry (at most 120) and 20 uses.
+While it holds, the bridge skips its own confirmation for `submit_file` of those files for those job
+types. It never covers a conversion, decisions or skipped decisions (owner decision 2026-12-03):
+`submit_conversion`, and `submit_file` with job type `convert`, are asked once every time, and the
+question shows the job id, a target vendor override, the decision revision and every decision
+marked skipped (`acknowledge` keys and their count, or that none are skipped), or for a one-shot
+convert the file, its sha256 and the vendor pair. `submit_conversion` without an explicit integer
+`revision` (0 = the generated document) is refused before asking: read the current revision with
+`get_decision_document` and pass it. A `confirm_token` is bound to those values. The bridge does not
+confirm `propose_operations` (terminal #81), so the conversion question is the step that shows them. A
+grant never stands in for server authority: an `approval_required` refusal still needs its portal
+review, the approval-receipt path is unchanged, and `rerun_job`, `apply_mapping_answers`,
+`start_job`, `start_prescan`, `propose_operations` and `request_submission_review` keep their
+current behaviour. Grants are re-read on every call, so `netconverter authorize --revoke` and expiry
+take effect without restarting the bridge. The phrase check is a terminal check, not proof that a
+person typed, and the grant file carries no MAC (see the residual risk in COMMANDS.md).
+
+## Confirmation by client (#121)
+
+Outside `--guided`, the bridge asks before `submit_file` uploads and before `submit_conversion`,
+`apply_mapping_answers`, `rerun_job`, `start_job` and `start_prescan` queue work. Three client cases:
+
+- **The client shows the form**: the question is the bridge's form in the client.
+- **The client answers the form without showing it** (an instant decline, or an accept with no box):
+  nothing is sent; `confirmation_required` with `reason: client_declined_form` and a single-use
+  `confirm_token`.
+- **The client has no forms** (no form elicitation in `initialize`, only URL mode, or an error answer
+  to the form request): nothing is sent; `confirmation_required` with `reason: client_has_no_forms`,
+  a single-use `confirm_token` and a message with the facts the form would show (for a conversion the
+  prescan id, the revision, the decisions marked skipped and any target override; for a one-shot
+  convert the file, its sha256 and the vendor pair).
+
+In both conversation cases the assistant must ask the person and repeat the call with the token only
+after a yes. The token is single use, valid 10 minutes, bound to every argument and the exposure
+level, void after a sign-in or exposure change, and refused together with an approval receipt. It
+depends on the assistant asking: it guards against a silent or accidental start, not against a client
+that will not ask or answers for the person, because the bridge cannot see the conversation.
+
+Still sent without a bridge question: every `submit_file` and every job-starting tool above under
+`--no-upload-confirm` / `NETCONVERTER_MCP_UPLOAD_CONFIRM=0`, the operator's explicit choice to rely on
+the assistant's own tool approval for everything the bridge would otherwise ask, including
+conversions (the one case in which the bridge does not ask before a conversion); an analysis upload a
+`netconverter authorize` grant covers (one use spent); and `submit_conversion` with a server-issued
+approval receipt.
+
 ## Required server capability
 
 All requests use the existing authenticated External API transport, no redirects

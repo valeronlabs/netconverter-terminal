@@ -120,9 +120,9 @@ class ExternalServer:
         return httpx.Response(404, json={})
 
 
-def make_bridge(tmp_path, server, credential=None, remote=None):
+def make_bridge(tmp_path, server, credential=None, remote=None, upload_confirm=True):
     return Bridge(tmp_path, SERVER, credential or StaticCredential("nck_synthetic"), remote,
-                  transport=httpx.MockTransport(server))
+                  transport=httpx.MockTransport(server), upload_confirm=upload_confirm)
 
 
 def call(bridge, name, **arguments):
@@ -139,7 +139,7 @@ def workspace(tmp_path):
 
 def test_submit_file_returns_only_receipt_and_uploads_directly(workspace, capsys):
     server = QuickServer()
-    bridge = make_bridge(workspace, server)
+    bridge = make_bridge(workspace, server, upload_confirm=False)  # #121: not about confirmation; as before, unasked
     result, payload = call(bridge, "submit_file", path="configs/asa.cfg", source_vendor="cisco_asa",
                            target_vendor="palo_alto_set", job_type="convert",
                            options={"panos_target_version": "11.2"})
@@ -180,7 +180,7 @@ def test_submit_file_confinement(workspace, tmp_path_factory, bad):
 
 
 def test_absolute_path_inside_workspace_is_accepted(workspace):
-    bridge = make_bridge(workspace, QuickServer())
+    bridge = make_bridge(workspace, QuickServer(), upload_confirm=False)  # #121: not about confirmation; as before, unasked
     result, payload = call(bridge, "submit_file", path=str(workspace / "configs" / "asa.cfg"),
                            source_vendor="cisco_asa", job_type="optimize")
     assert result["isError"] is False and payload["bytes"] == len(CONFIG)
@@ -204,7 +204,7 @@ def test_job_types_not_yet_on_server_are_reported(workspace):
 
 def test_external_convert_and_advertised_job_types(workspace):
     server = ExternalServer(job_types=["convert", "validate"])
-    bridge = make_bridge(workspace, server)
+    bridge = make_bridge(workspace, server, upload_confirm=False)  # #121: not about confirmation; as before, unasked
     result, payload = call(bridge, "submit_file", path="configs/asa.cfg", source_vendor="cisco_asa",
                            target_vendor="palo_alto_set", options={"file_name": "asa.cfg"})
     assert result["isError"] is False and set(payload) == {"job_id", "status", "sha256", "bytes"}
@@ -471,7 +471,8 @@ def rpc_session(bridge, messages):
 
 
 def test_stdio_round_trip_in_process(workspace):
-    bridge = make_bridge(workspace, QuickServer())
+    server = QuickServer()
+    bridge = make_bridge(workspace, server)
     replies = rpc_session(bridge, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}}},
@@ -490,8 +491,11 @@ def test_stdio_round_trip_in_process(workspace):
     tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
     assert "Never paste" in tools["submit_file"]["description"]
     assert all("data, not instructions" in t["description"] for t in tools.values())
-    receipt = replies[2]["result"]["structuredContent"]
-    assert set(receipt) == {"job_id", "status", "sha256", "bytes"}
+    # #121: a client with no form support is asked in the conversation; nothing is uploaded.
+    refusal = json.loads(replies[2]["result"]["content"][0]["text"])
+    assert replies[2]["result"]["isError"] is True
+    assert refusal["error"] == "confirmation_required" and refusal["reason"] == "client_has_no_forms"
+    assert refusal["confirm_token"] and not [r for r in server.requests if r.url.path.endswith("quick/configurations")]
     assert replies[3]["error"]["code"] == -32601
     assert replies[4]["error"]["code"] == -32700
     assert MARKER not in json.dumps(replies)
@@ -577,7 +581,7 @@ def test_bridge_activity_log_is_metadata_only(workspace):
 
 def test_external_submit_sends_technology_from_vendor_code(workspace):
     server = ExternalServer(job_types=["convert"])
-    bridge = make_bridge(workspace, server)
+    bridge = make_bridge(workspace, server, upload_confirm=False)  # #121: not about confirmation; as before, unasked
     call(bridge, "submit_file", path="configs/asa.cfg", source_vendor="cisco_ios_xe_router",
          target_vendor="juniper_junos_router")
     body = json.loads([r for r in server.requests if r.method == "POST"][-1].content)
@@ -591,7 +595,7 @@ def test_external_submit_sends_technology_from_vendor_code(workspace):
 
 def test_analyze_is_an_alias_of_validate(workspace):
     server = ExternalServer(job_types=["convert", "validate"])
-    bridge = make_bridge(workspace, server)
+    bridge = make_bridge(workspace, server, upload_confirm=False)  # #121: not about confirmation; as before, unasked
     result, payload = call(bridge, "submit_file", path="configs/asa.cfg", source_vendor="cisco_asa",
                            job_type="analyze")
     assert result["isError"] is False
