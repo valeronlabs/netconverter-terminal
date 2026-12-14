@@ -17,6 +17,12 @@ WHEEL = b"PK\x03\x04synthetic-wheel-bytes"
 PREFIX = f"https://github.com/{update.REPO}/releases/download/{TAG}/"
 
 
+@pytest.fixture(autouse=True)
+def automatic_install_platform(monkeypatch):
+    # Windows hand-off and installer lock checks are covered in test_issue_129_windows_update.
+    monkeypatch.setattr(update, "_WINDOWS", False)
+
+
 class GitHub:
     def __init__(self, tag=TAG, wheel=WHEEL, sums=None, assets=None, redirect_host="objects.githubusercontent.com"):
         self.tag, self.wheel, self.redirect_host = tag, wheel, redirect_host
@@ -215,7 +221,7 @@ def test_pypi_install_runs_uv_tool_upgrade(capsys, monkeypatch):
                       pypi=lambda: True)
     assert code == 0 and calls == [["/opt/bin/uv", "tool", "upgrade", "netconverter-cli"]]
     assert [str(r.url) for r in github.requests] == [update.LATEST_URL]  # no wheel download
-    assert "Upgraded NetConverter CLI to 9.8.7 from PyPI" in capsys.readouterr().out
+    assert "Upgraded NetConverter Terminal to 9.8.7 from PyPI" in capsys.readouterr().out
 
 
 def test_pypi_upgrade_unchanged_with_exact_uv_pin(capsys, tmp_path, monkeypatch):

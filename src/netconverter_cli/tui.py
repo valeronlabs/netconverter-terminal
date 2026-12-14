@@ -13,7 +13,7 @@ from textual.widgets import Footer, Input, OptionList, RichLog, Static
 
 from . import activity
 from .api import APIError
-from .branding import header
+from .branding import PRODUCT, header
 from .catalog import label
 from .commands import execute
 from .controller import JobUnavailable
@@ -31,7 +31,7 @@ SUBMIT_COMMANDS = {'/convert', '/validate', '/analyze', '/optimize'}
 
 
 class Terminal(App):
-    TITLE = 'NetConverter CLI'
+    TITLE = PRODUCT
     ENABLE_COMMAND_PALETTE = False
     CSS = f"""
     Screen {{ layout: vertical; background: {BG}; color: {FG}; }}
