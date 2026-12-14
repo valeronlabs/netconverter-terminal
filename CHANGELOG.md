@@ -1,5 +1,16 @@
 # Changelog
 
+**Unreleased**
+
+- Setup, installers and updates now identify the client as NetConverter Terminal.
+  The `netconverter` command and `netconverter-cli` package name stay the same (#2815).
+
+## 0.8.9 — 2026-12-10
+
+- On Windows, the updater prints PowerShell commands to finish an upgrade after
+  you close the CLI and its MCP bridges. The installer checks for busy executables
+  before replacing an existing installation (#129).
+
 ## 0.8.8 — 2026-12-04
 
 - The MCP bridge no longer starts a conversion, a job or an upload unasked when your AI

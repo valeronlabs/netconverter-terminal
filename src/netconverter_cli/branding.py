@@ -1,4 +1,4 @@
-"""NetConverter CLI identity: the setup banner and the app's one-row header."""
+"""NetConverter Terminal identity: the setup banner and the app's one-row header."""
 from pathlib import Path
 
 from rich.table import Table
@@ -7,14 +7,15 @@ from rich.text import Text
 from . import __version__
 from .palette import ACCENT, DIM, ERROR, FG, MUTED, SUCCESS, WARNING
 
-PRODUCT = 'NetConverter CLI'
-TAGLINE = 'Any-vendor migrations · your AI over MCP · configs never reach the model'
+PRODUCT = 'NetConverter Terminal'
+TAGLINE = 'Network migration · selected files · activity and evidence'
 
 
 def wordmark(version=True):
     text = Text('◆ ', style=f'bold {ACCENT}')
     text.append('Net', style=f'bold {FG}')
     text.append('Converter', style=f'bold {ACCENT}')
+    text.append(' Terminal', style=f'bold {FG}')
     if version:
         text.append(f'  v{__version__}', style=MUTED)
     return text
@@ -30,7 +31,7 @@ def banner(folder, compact=False, width=120):
     """Multi-line identity block for `netconverter setup` and plain output."""
     from .presentation import literal
     text = wordmark()
-    text.append('  CLI\n', style=f'bold {FG}')
+    text.append('\n')
     text.append(TAGLINE + '\n', style=MUTED)
     folder_text = literal('Folder  ' + folder_label(folder), DIM)
     folder_text.truncate(max(16, width - 4), overflow='ellipsis')

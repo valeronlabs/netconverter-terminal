@@ -1,5 +1,5 @@
 #!/bin/sh
-# NetConverter CLI installer for macOS and Linux.
+# NetConverter Terminal installer for macOS and Linux.
 #
 #   curl -LsSf https://netconverter.ai/install.sh | sh
 #   curl -LsSf https://netconverter.ai/install.sh | sh -s -- --yes --workspace ~/configs
@@ -19,7 +19,7 @@ WORKSPACE="${HOME}/migrations"
 
 usage() {
     cat <<USAGE
-NetConverter CLI installer
+NetConverter Terminal installer
 
 Usage: install.sh [--yes] [--no-connect] [--workspace PATH]
 
@@ -155,7 +155,7 @@ fi
 
 cat <<DONE
 
-NetConverter CLI is ready.
+NetConverter Terminal is ready.
   • Put the configurations you want to work on in ${WORKSPACE}
   • Fully quit and reopen each AI assistant, then ask: "What NetConverter tools do you have?"
   • Open a new terminal if \`netconverter\` is not found yet

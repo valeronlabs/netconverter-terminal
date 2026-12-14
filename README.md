@@ -1,15 +1,15 @@
-# NetConverter CLI
+# NetConverter Terminal
 
-<!-- mcp-name: ai.netconverter/netconverter -->
+The `netconverter` CLI and selected-file bridge for [NetConverter Network Migration](https://netconverter.ai/skills.html).
 
 **Migrate, validate and optimize network configurations from the folder that holds them, with direct file transport for your AI assistant.**
 
-Version 0.8.8. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
+Version 0.8.9. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
 
-NetConverter — by ValeronLabs LLC.
+[NetConverter](https://netconverter.ai) by ValeronLabs LLC · [Local](https://netconverter.ai/local.html) · [Skills](https://github.com/valeronlabs/netconverter-skills) · [Hosted MCP](https://netconverter.ai/mcp.html)
 
 ```text
-◆ NetConverter  v0.8.8                      ● Server   ◆ Bridge claude-code · 2m ago
+◆ NetConverter Terminal  v0.8.9             ● Server   ◆ Bridge claude-code · 2m ago
 ▍ Start
 ▍ /convert    Migrate a configuration to another vendor
 ▍ /validate   Check a configuration before migrating
@@ -215,6 +215,9 @@ live server support or a client's inline rendering.
 a copy installed from a release wheel gets the latest wheel after its SHA-256 is
 checked (`--check` only reports). Interactive commands mention a new release at most once
 a day; set `NETCONVERTER_NO_UPDATE_CHECK=1` to turn that off.
+On Windows, close NetConverter terminals and assistants using its MCP bridge, then
+run the PowerShell commands printed by the updater. Even with `--yes`, it returns
+1 when installation is pending.
 
 ## Boundaries
 

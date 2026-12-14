@@ -1,4 +1,4 @@
-# Releasing the NetConverter CLI
+# Releasing NetConverter Terminal
 
 Releases are prepared in a private source repository and published here, one way; this
 repository is the public copy. A release is a `v<version>` tag on
@@ -52,10 +52,6 @@ check), so they also work before the first PyPI publish.
 
 ## MCP Registry
 
-The README carries `<!-- mcp-name: ai.netconverter/netconverter -->`, which the
-[Official MCP Registry](https://registry.modelcontextprotocol.io) checks in the PyPI
-description to prove the package belongs to the server entry. After the first PyPI
-release, publish a `server.json` for `ai.netconverter/netconverter` (package
-`netconverter-cli`, registry `pypi`, transport `stdio`, arguments `mcp`) with
-`mcp-publisher`, authenticating the `ai.netconverter` namespace through the
-`netconverter.ai` domain (DNS TXT record).
+The `netconverter mcp` command runs the local Terminal bridge over stdio.
+The hosted MCP service manages its Registry entry separately. A Terminal
+release does not publish or claim an MCP Registry name.

@@ -145,7 +145,7 @@ def test_help_card_and_offline_pill_name_refresh():
 def test_readme_banner_matches_the_package_version():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert project == __version__, "pyproject.toml and src/netconverter_cli/__init__.py disagree"
-    shown = re.findall(r"NetConverter\s+v(\d+\.\d+\.\d+)", (ROOT / "README.md").read_text(encoding="utf-8"))
+    shown = re.findall(r"NetConverter Terminal\s+v(\d+\.\d+\.\d+)", (ROOT / "README.md").read_text(encoding="utf-8"))
     assert shown, "README.md banner has no version"
     assert set(shown) == {__version__}, (
         f"README.md shows v{', v'.join(sorted(set(shown)))} but the package is {__version__}; "
@@ -167,7 +167,7 @@ def test_update_check_prints_a_plain_line(capsys):
     assert capsys.readouterr().out.strip() == (
         f"Update available: {__version__} → 9.8.7. Run `netconverter update`.")
     update.run(SimpleNamespace(check=True, yes=False, json=False), transport=httpx.MockTransport(GitHub(__version__)))
-    assert capsys.readouterr().out.strip() == f"NetConverter CLI {__version__} is up to date."
+    assert capsys.readouterr().out.strip() == f"NetConverter Terminal {__version__} is up to date."
 
 
 def test_update_check_json_is_behind_the_flag(capsys):

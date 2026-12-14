@@ -1,4 +1,4 @@
-# NetConverter CLI installer for Windows (PowerShell 5.1+ or PowerShell 7).
+# NetConverter Terminal installer for Windows (PowerShell 5.1+ or PowerShell 7).
 #
 #   irm https://netconverter.ai/install.ps1 | iex
 #
@@ -65,7 +65,20 @@ function Install-NetConverter {
 
     # A copy installed from a wheel file stays on it unless replaced; --force moves it to PyPI.
     $flags = @('--quiet', '--python', $Python, '--upgrade')
-    $receipt = Join-Path (Join-Path (uv tool dir).Trim() $Package) 'uv-receipt.toml'
+    $toolRoot = Join-Path (uv tool dir).Trim() $Package
+    $bin = (uv tool dir --bin).Trim()
+    function Assert-ToolIdle {
+        # Windows can let uv partly remove the environment before it encounters a busy executable.
+        foreach ($exe in @((Join-Path $toolRoot 'Scripts\python.exe'), (Join-Path $toolRoot 'Scripts\pythonw.exe'),
+                (Join-Path $toolRoot 'Scripts\netconverter.exe'), (Join-Path $bin 'netconverter.exe'))) {
+            if (Test-Path -LiteralPath $exe -PathType Leaf) {
+                try { [IO.File]::Open($exe, 'Open', 'ReadWrite', 'None').Dispose() }
+                catch { throw "Close NetConverter terminals and assistants using its MCP bridge, then rerun the installer. Cannot open $exe for update." }
+            }
+        }
+    }
+    Assert-ToolIdle
+    $receipt = Join-Path $toolRoot 'uv-receipt.toml'
     if ((Test-Path $receipt) -and (Select-String -Path $receipt -Quiet `
             -Pattern '^requirements = .*(path|url|git|directory|editable) = ')) {
         $flags += '--force'
@@ -94,6 +107,7 @@ function Install-NetConverter {
             $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $wheel)).Hash.ToLower()
             if ($got -ne $want) { throw "checksum mismatch for $wheel; nothing was installed" }
             Say "SHA-256 verified: $wheel"
+            Assert-ToolIdle
             uv tool install --quiet --python $Python --force (Join-Path $tmp $wheel)
             if ($LASTEXITCODE -ne 0) { throw 'uv tool install failed' }
         } finally {
@@ -102,12 +116,11 @@ function Install-NetConverter {
     }
     Quiet { uv tool update-shell } | Out-Null
 
-    $bin = (uv tool dir --bin).Trim()
     $nc = @('netconverter.exe', 'netconverter') | ForEach-Object { Join-Path $bin $_ } |
         Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $nc) { throw "netconverter was not found in $bin" }
     $version = Quiet { & $nc --version }
-    if ($LASTEXITCODE -ne 0 -or -not $version) { $version = 'netconverter is installed' }
+    if ($LASTEXITCODE -ne 0 -or -not $version) { throw 'The installed NetConverter launcher failed its version check.' }
     Say $version
 
     # -- 3. sign in -------------------------------------------------------
@@ -140,15 +153,15 @@ function Install-NetConverter {
     }
 
     Write-Host ''
-    Write-Host 'NetConverter CLI is ready.'
+    Write-Host 'NetConverter Terminal is ready.'
     Write-Host "  - Put the configurations you want to work on in $Workspace"
     Write-Host '  - Fully quit and reopen each AI assistant, then ask: "What NetConverter tools do you have?"'
     Write-Host '  - Open a new PowerShell window if `netconverter` is not found yet'
-    Write-Host '  - netconverter update keeps it current'
+    Write-Host '  - To update, close NetConverter terminals and assistants running its MCP bridge, then rerun this PowerShell installer.'
 }
 
 if ($Help) {
-    Write-Host 'NetConverter CLI installer'
+    Write-Host 'NetConverter Terminal installer'
     Write-Host ''
     Write-Host 'Usage: install.ps1 [-Yes] [-NoConnect] [-Workspace PATH]'
     Write-Host ''

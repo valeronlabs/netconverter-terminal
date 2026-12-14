@@ -166,6 +166,12 @@ netconverter update                      # verify and install it with uv, after 
 netconverter update --yes                # same, without the prompt
 ```
 
+`netconverter update` leaves the installation in place on Windows and returns 1
+when an upgrade is available. Close NetConverter terminals and assistants using
+the MCP bridge, then run the printed PowerShell commands to upgrade and verify the
+installed version. This also applies to `--yes`. For a release-wheel install, keep
+the verified wheel in the cache while uv's receipt refers to it.
+
 `connect` writes `netconverter mcp --workspace <folder>` with no view flag (0.4.4 wrote `--strict`): the
 folder's exposure level decides what the assistant sees. Run `connect` again to drop an old `--strict`,
 which would hold the assistant at masked after you raise the level.

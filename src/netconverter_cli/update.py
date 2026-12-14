@@ -28,7 +28,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import __version__
+from .branding import PRODUCT
 
+_WINDOWS = sys.platform == "win32"
 REPO = "valeronlabs/netconverter-terminal"
 DIST = "netconverter-cli"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -177,7 +179,7 @@ def expected_hash(sums: bytes, filename: str) -> str:
     raise UpdateError(f"SHA256SUMS has no entry for {filename}")
 
 
-def fetch_verified_wheel(release: dict, dest: Path, *, transport=None) -> Path:
+def fetch_verified_wheel(release: dict, dest: Path, *, transport=None) -> tuple[Path, str]:
     if not release.get("wheel_url") or not release.get("sums_url"):
         raise UpdateError("The latest release has no wheel and SHA256SUMS to verify")
     with _http(transport, 60.0) as http:
@@ -189,7 +191,7 @@ def fetch_verified_wheel(release: dict, dest: Path, *, transport=None) -> Path:
         raise UpdateError(f"Checksum mismatch for {release['wheel_name']}; nothing was installed")
     path = Path(dest) / release["wheel_name"]
     path.write_bytes(wheel)
-    return path
+    return path, want
 
 
 # -- how this copy was installed ------------------------------------------
@@ -226,6 +228,35 @@ def from_pypi(prefix=None, direct_url=_has_direct_url) -> bool:
 # -- `netconverter update` ------------------------------------------------
 
 
+def _windows_update_command(command: str, target: str) -> int:
+    # Keep the check and mutation in one script block even when pasted at an interactive prompt.
+    # Check the same executable paths as the standalone PowerShell installer.
+    script = """& {
+    $ErrorActionPreference = 'Stop'
+    $tool = Join-Path (uv tool dir).Trim() 'netconverter-cli'
+    $bin = (uv tool dir --bin).Trim()
+    $launcher = Join-Path $bin 'netconverter.exe'
+    foreach ($exe in @((Join-Path $tool 'Scripts\\python.exe'), (Join-Path $tool 'Scripts\\pythonw.exe'),
+            (Join-Path $tool 'Scripts\\netconverter.exe'), $launcher)) {
+        if (Test-Path -LiteralPath $exe -PathType Leaf) {
+            try { [IO.File]::Open($exe, 'Open', 'ReadWrite', 'None').Dispose() }
+            catch { throw "Close NetConverter terminals and assistants before updating. Busy executable: $exe" }
+        }
+    }
+"""
+    script += "".join(f"    {line}\n" for line in command.splitlines())
+    script += f"""    if ($LASTEXITCODE -ne 0) {{ throw 'uv could not update NetConverter' }}
+    $installed = & $launcher --version
+    if ($LASTEXITCODE -ne 0 -or $installed -notmatch '^netconverter-cli (\\d+\\.\\d+\\.\\d+)$' -or
+            [version]$Matches[1] -lt [version]'{target}') {{ throw "Could not verify NetConverter {target}: $installed" }}
+    $installed
+}}"""
+    print("Close NetConverter terminals and assistants running the NetConverter MCP bridge. "
+          "The update is pending. Run this block in PowerShell to install and verify it:\n"
+          f"{script}")
+    return 1
+
+
 def run(args, *, transport=None, runner=subprocess.run, which=shutil.which, ask=input,
         pypi=from_pypi) -> int:
     try:
@@ -245,47 +276,81 @@ def run(args, *, transport=None, runner=subprocess.run, which=shutil.which, ask=
         elif available:
             print(f"Update available: {__version__} → {release['version']}. Run `netconverter update`.")
         else:
-            print(f"NetConverter CLI {__version__} is up to date.")
+            print(f"{PRODUCT} {__version__} is up to date.")
         return 0
     if not available:
-        print(f"NetConverter CLI {__version__} is up to date (latest release {release['version']}).")
+        print(f"{PRODUCT} {__version__} is up to date (latest release {release['version']}).")
         return 0
     uv = which("uv")
     if uv and pypi():
         return _upgrade_from_pypi(args, release, uv, runner, ask)
     if not uv:
-        print(f"NetConverter CLI {release['version']} is available (installed {__version__}), "
+        if _WINDOWS:
+            print(f"{PRODUCT} {release['version']} is available. Make uv available on PATH "
+                  "in PowerShell and run `netconverter update` again.")
+            return 1
+        print(f"{PRODUCT} {release['version']} is available (installed {__version__}), "
               "but uv is not on PATH. Download the wheel and SHA256SUMS from\n"
               f"  https://github.com/{REPO}/releases/tag/{release['tag']}\n"
               "verify it with `shasum -a 256 -c SHA256SUMS`, then run:\n"
               f"  uv tool install --force ./{release['wheel_name'] or 'netconverter_cli-<version>-py3-none-any.whl'}")
         return 1
-    print(f"Update NetConverter CLI {__version__} → {release['version']} "
+    print(f"Update {PRODUCT} {__version__} → {release['version']} "
           f"(verified wheel from github.com/{REPO}).")
     if not args.yes and ask("Install it now? [y/N] ").strip().lower() not in {"y", "yes"}:
         print("Nothing was changed.")
         return 0
-    with tempfile.TemporaryDirectory(prefix="netconverter-update-") as tmp:
+    # Keep the verified wheel for the external Windows installer and its uv receipt.
+    wheel_cache = cache_dir() / "wheels" if _WINDOWS else None
+    if wheel_cache is not None:
         try:
-            wheel = fetch_verified_wheel(release, Path(tmp), transport=transport)
+            wheel_cache.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"Cannot create the verified wheel folder: {exc}", file=sys.stderr)
+            return 1
+    with tempfile.TemporaryDirectory(prefix="netconverter-update-", dir=wheel_cache) as tmp:
+        try:
+            wheel, checksum = fetch_verified_wheel(release, Path(tmp), transport=transport)
         except UpdateError as exc:
             print(f"netconverter update: {exc}", file=sys.stderr)
             return 1
         print(f"SHA-256 verified: {wheel.name}")
+        if wheel_cache is not None:
+            destination = wheel_cache / wheel.name
+            try:
+                wheel.replace(destination)
+            except OSError as exc:
+                print(f"Cannot save the verified wheel: {exc}", file=sys.stderr)
+                return 1
+            # Compose the path in PowerShell. Profile directory names are never shell code.
+            print(f"Saved verified wheel to {destination}.")
+            base = "$env:LOCALAPPDATA" if os.getenv("LOCALAPPDATA") else "(Join-Path $HOME 'AppData\\Local')"
+            command = (f"$wheel = Join-Path {base} 'netconverter\\Cache\\wheels\\{wheel.name}'\n"
+                       f"if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -eq '{checksum}') "
+                       "{ uv tool install --upgrade $wheel } else { throw 'NetConverter wheel checksum mismatch' }")
+            return _windows_update_command(command, release["version"])
         done = runner([uv, "tool", "install", "--force", str(wheel)])
     if done.returncode != 0:
         print("uv tool install failed; your current version is unchanged.", file=sys.stderr)
         return 1
-    print(f"Installed NetConverter CLI {release['version']}.")
+    print(f"Installed {PRODUCT} {release['version']}.")
     return 0
 
 
 def _upgrade_from_pypi(args, release, uv, runner, ask) -> int:
     target = release["version"]
-    print(f"Update NetConverter CLI {__version__} → {target} (PyPI, `uv tool upgrade {DIST}`).")
+    print(f"Update {PRODUCT} {__version__} → {target} (PyPI, `uv tool upgrade {DIST}`).")
     if not args.yes and ask("Upgrade it now? [y/N] ").strip().lower() not in {"y", "yes"}:
         print("Nothing was changed.")
         return 0
+    if _WINDOWS:
+        requirement = _uv_requirement() or {}
+        pin = requirement.get("specifier", "")
+        if pin.startswith("==") and parse_version(pin[2:]) is not None:
+            print(f"Your uv tool receipt has an exact pin ({DIST}{pin}). "
+                  "Run the following only if you want to replace it with the available version.")
+            return _windows_update_command(f"uv tool install --upgrade {DIST}=={target}", target)
+        return _windows_update_command(f"uv tool upgrade {DIST}", target)
     if runner([uv, "tool", "upgrade", DIST]).returncode != 0:
         print("uv tool upgrade failed; your current version is unchanged.", file=sys.stderr)
         return 1
@@ -296,21 +361,21 @@ def _upgrade_from_pypi(args, release, uv, runner, ask) -> int:
         installed = None
     actual = parse_version(installed)
     if actual is None:
-        print("uv tool upgrade finished, but could not verify the installed NetConverter CLI version.",
+        print(f"uv tool upgrade finished, but could not verify the installed {PRODUCT} version.",
               file=sys.stderr)
         return 1
     if actual < parse_version(target):
         if actual == parse_version(__version__):
-            print(f"NetConverter CLI is still installed at {installed}.", file=sys.stderr)
+            print(f"{PRODUCT} is still installed at {installed}.", file=sys.stderr)
             requirement = _uv_requirement() or {}
             if requirement.get("specifier") == f"=={installed}":
                 print("uv kept your exact version pin. To replace it with the available release, run:\n"
                       f"  uv tool install --force {DIST}=={target}", file=sys.stderr)
         else:
-            print(f"uv installed NetConverter CLI {installed}, which is older than the available release {target}.",
+            print(f"uv installed {PRODUCT} {installed}, which is older than the available release {target}.",
                   file=sys.stderr)
         return 1
-    print(f"Upgraded NetConverter CLI to {installed} from PyPI.")
+    print(f"Upgraded {PRODUCT} to {installed} from PyPI.")
     return 0
 
 
@@ -364,7 +429,7 @@ def notify(stream=None, *, transport=None, background=True) -> None:
         notified = read_cache().get("notified_at")
         recently = isinstance(notified, (int, float)) and now - notified < CHECK_INTERVAL_S
         if state["update_available"] and not recently:
-            stream.write(f"NetConverter CLI {state['latest']} is available (installed {__version__}). "
+            stream.write(f"{PRODUCT} {state['latest']} is available (installed {__version__}). "
                          "Run `netconverter update`. Set NETCONVERTER_NO_UPDATE_CHECK=1 to hide this.\n")
             write_cache(notified_at=now)
         if _stale(now):
