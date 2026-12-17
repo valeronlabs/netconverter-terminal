@@ -4,12 +4,12 @@ The `netconverter` CLI and selected-file bridge for [NetConverter Network Migrat
 
 **Migrate, validate and optimize network configurations from the folder that holds them, with direct file transport for your AI assistant.**
 
-Version 0.8.10. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
+Version 0.8.11. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
 
 [NetConverter](https://netconverter.ai) by ValeronLabs LLC · [Local](https://netconverter.ai/local.html) · [Skills](https://github.com/valeronlabs/netconverter-skills) · [Hosted MCP](https://netconverter.ai/mcp.html)
 
 ```text
-◆ NetConverter Terminal  v0.8.10            ● Server   ◆ Bridge claude-code · 2m ago
+◆ NetConverter Terminal  v0.8.11            ● Server   ◆ Bridge claude-code · 2m ago
 ▍ Start
 ▍ /convert    Migrate a configuration to another vendor
 ▍ /validate   Check a configuration before migrating

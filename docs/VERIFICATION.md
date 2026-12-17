@@ -1,6 +1,74 @@
 # Pilot verification status
 
-Updated for client 0.1.5, October 1, 2026.
+Updated for client 0.8.10, December 17, 2026. Client 0.8.11 has the same code as 0.8.10
+apart from its version number, with newer `httpx` and `pydantic` (see the changelog); the
+release checks below were made on 0.8.10 and not repeated on 0.8.11. Sections below the
+first one are kept as history: each describes the client when it was written, and the release it names where it
+names one.
+
+## 0.8.10 release checks
+
+Every check here used synthetic configurations. A check ran on macOS unless it says
+otherwise.
+
+**Package.** The complete client suite passed on the release commit: **3494 passed,
+53 skipped**. The wheel built from that commit is byte-identical to the wheel on PyPI
+(SHA-256 `f6858121ce5cb2fafa4a0e3780bdcda9923f195069978b389ab7b75abebabf65`). The
+installer scripts served by the website are byte-identical to `scripts/install.sh` and
+`scripts/install.ps1` at tag `v0.8.10`. An installed 0.8.9 client moved to 0.8.10 with
+`netconverter update`, which checked the wheel's SHA-256 before installing.
+
+**Production service.** The installed 0.8.10 client submitted a synthetic Cisco ASA
+configuration for conversion to Palo Alto SET format; the job completed and its three
+artifacts downloaded with checked hashes. The translated configuration has the same
+SHA-256 as an earlier conversion of the same file with the 0.8.9 client. This is a
+comparison of one file and one target format.
+
+**MCP bridge.** Through the installed `netconverter mcp`, an MCP stdio client read the
+job brief of that conversion; the result was not withheld by the secret filter. A
+JSON line nested 100,000 levels deep got a JSON-RPC parse error and the bridge kept
+serving. With local tools only, the same kind of client exercised the upload
+confirmation without uploading anything:
+
+| Call | Answer to the confirmation form | Result |
+|---|---|---|
+| `submit_file` on a path outside the workspace | no form is sent | `invalid_path`, reason `outside_workspace` |
+| `submit_file` on a file in the workspace | accepted with no answer for the upload box | `confirmation_required` with a single-use token; nothing sent |
+| `submit_file` on a file in the workspace | declined | `upload_declined` with the command to run in a terminal |
+
+Each refusal wrote one metadata line to `bridge.jsonl` (tool, relative path, size,
+SHA-256, status), with no file content.
+
+**Workspace confinement.** In the installed package, reading a hard link to a file
+outside the workspace, a symbolic link to one, and a file under a symlinked directory
+were each refused. While a directory was swapped for a symbolic link to an outside
+directory in a loop for 12 seconds, 663 reads succeeded on the inside file, 25,920 were
+refused, and none returned the outside file.
+
+**Secret filter.** In the installed package, a synthetic secret did not come back from
+any shape reported against 0.8.9: a header with a fullwidth colon, a right-to-left
+override or zero-width space inside a credential name, and a duplicate JSON key at the
+top level and nested. JSON text nested 5,000 levels deep is withheld without an error.
+Before the release, 120,000 generated documents went through the new filter and the 0.8.9
+filter, each once directly and once at each of the four exposure levels (600,000
+comparisons). In this comparison the new filter never returned a value that 0.8.9 had
+removed.
+
+**Not verified for 0.8.10:**
+
+- The bridge's question before `propose_operations` and `request_submission_review`,
+  and the refusal of guided calls that name no job, against the production service.
+  They are covered by the client suite, which the public repository's Linux job also
+  ran. The test account did not list those tools at the masked exposure level.
+- The secret-filter shapes above arriving from the production service, which does not
+  send them; they were given to the installed filter directly.
+- Signing in with a browser (Clerk) and the saved-login recovery paths, on a live
+  account.
+- Installing, updating and running on a Windows or Linux desktop. For the release, the
+  public repository's checks passed: the full suite on Linux and the Windows-specific
+  tests on Windows. No person installed or ran the client on either.
+- The confirmation forms as each assistant application shows them.
+- Hosted model adapters with a live provider.
 
 ## 0.7.3 Clerk recovery candidate
 
