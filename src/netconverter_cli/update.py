@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from . import egress
 
 from . import __version__
 from .branding import PRODUCT
@@ -107,7 +108,8 @@ def write_cache(**fields) -> None:
 
 
 def _http(transport=None, timeout=10.0) -> httpx.Client:
-    return httpx.Client(timeout=timeout, transport=transport, follow_redirects=False, trust_env=False,
+    return httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False,
+                        **egress.client_options(LATEST_URL, transport=transport),
                         headers={"Accept": "application/vnd.github+json",
                                  "User-Agent": f"netconverter-cli/{__version__}"})
 
@@ -228,6 +230,15 @@ def from_pypi(prefix=None, direct_url=_has_direct_url) -> bool:
 # -- `netconverter update` ------------------------------------------------
 
 
+def _run_uv(runner, argv):
+    """Run uv with the managed egress (#156): proxy and trust travel in its environment, never argv.
+
+    Unset settings call the runner exactly as before, so uv inherits this process's environment.
+    """
+    with egress.subprocess_environment() as env:
+        return runner(argv) if env is None else runner(argv, env=env)
+
+
 def _windows_update_command(command: str, target: str) -> int:
     # Keep the check and mutation in one script block even when pasted at an interactive prompt.
     # Check the same executable paths as the standalone PowerShell installer.
@@ -329,7 +340,7 @@ def run(args, *, transport=None, runner=subprocess.run, which=shutil.which, ask=
                        f"if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -eq '{checksum}') "
                        "{ uv tool install --upgrade $wheel } else { throw 'NetConverter wheel checksum mismatch' }")
             return _windows_update_command(command, release["version"])
-        done = runner([uv, "tool", "install", "--force", str(wheel)])
+        done = _run_uv(runner, [uv, "tool", "install", "--force", str(wheel)])
     if done.returncode != 0:
         print("uv tool install failed; your current version is unchanged.", file=sys.stderr)
         return 1
@@ -351,7 +362,7 @@ def _upgrade_from_pypi(args, release, uv, runner, ask) -> int:
                   "Run the following only if you want to replace it with the available version.")
             return _windows_update_command(f"uv tool install --upgrade {DIST}=={target}", target)
         return _windows_update_command(f"uv tool upgrade {DIST}", target)
-    if runner([uv, "tool", "upgrade", DIST]).returncode != 0:
+    if _run_uv(runner, [uv, "tool", "upgrade", DIST]).returncode != 0:
         print("uv tool upgrade failed; your current version is unchanged.", file=sys.stderr)
         return 1
     # The running module keeps its original __version__ even after uv changes the installation.

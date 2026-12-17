@@ -15,7 +15,9 @@ def _no_real_sign_in(request, monkeypatch):
     monkeypatch.delenv("NETCONVERTER_MCP_VIEW", raising=False)
     # Nor the developer's encrypted credential file or its passphrase (#10); never a prompt.
     for name in ("NETCONVERTER_CREDENTIAL_STORE", "NETCONVERTER_CREDENTIAL_FILE",
-                 "NETCONVERTER_CREDENTIAL_PASSPHRASE", "NETCONVERTER_CREDENTIAL_PASSPHRASE_FILE"):
+                 "NETCONVERTER_CREDENTIAL_PASSPHRASE", "NETCONVERTER_CREDENTIAL_PASSPHRASE_FILE",
+                 # Nor a managed proxy or CA bundle from the developer's shell (#156).
+                 "NETCONVERTER_HTTPS_PROXY", "NETCONVERTER_CA_BUNDLE"):
         monkeypatch.delenv(name, raising=False)
     from netconverter_cli import credential_file
     from netconverter_cli import credential_lock

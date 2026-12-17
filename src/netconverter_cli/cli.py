@@ -13,7 +13,7 @@ from .backend import detect_profile, open_client
 from .credentials import (KeyringLocked, credential_access_hint, get_secret, keyring_available, keyring_problem, load_secret,
                           save_secret, store_label)
 from .controller import Controller
-from . import catalog
+from . import catalog, egress
 from .providers import Provider, ProviderError
 from .commands import execute
 from .job_options import OptionsError
@@ -248,10 +248,12 @@ def whoami(args):
     else:
         try:
             out["clerk"] = {"signed_in": True, **profile_summary(session.userinfo())}
-        except ClerkError as exc:
+        except (ClerkError, egress.EgressError) as exc:  # an invalid egress setting is reported, not fatal
             out["clerk"] = {"signed_in": False, "message": str(exc)}
     out["credential"] = credential_report(args.server, stored=stored, exported=exported,
                                           signed_in=session is not None)
+    # Effective egress (#156): proxy host:port and source, extra CA bundle and count; never userinfo.
+    out["egress"] = egress.describe()
     print(json.dumps(out, indent=2, ensure_ascii=False))
 
 
@@ -390,6 +392,7 @@ def run_mcp(args):
     from .remote_mcp import RemoteMCP
     from . import __version__
 
+    egress.current()  # an invalid egress setting stops the bridge before it serves anything (#156)
     mcp_url = args.mcp_url or mcp_url_for(args.server)
     rest, remote_credential, source, notes = choose_mcp_credential(args.auth, args.server, mcp_url)
     for note in notes:
@@ -886,6 +889,9 @@ def main(argv=None):
     except ClerkError as exc:
         _stderr(str(exc) or SIGNED_OUT)
         raise SystemExit(EXIT_AUTH) from None
+    except egress.EgressError as exc:  # any command, `mcp` and the app included (#156); never the value
+        _stderr(str(exc))
+        raise SystemExit(EXIT_INPUT) from None
     except (KeyboardInterrupt, EOFError):
         print(CANCELLED, file=sys.stderr)
         raise SystemExit(EXIT_CANCELLED) from None

@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
+from . import egress
 
 from .credentials import CredentialStoreError, KeyringLocked, prepare_store, token_transaction
 from .errors import SIGNED_OUT
@@ -57,7 +58,8 @@ def _safe_text(value, limit: int = 200) -> str:
 
 def _http(transport=None) -> httpx.Client:
     return httpx.Client(
-        timeout=30, follow_redirects=False, trust_env=False, transport=transport
+        timeout=30, follow_redirects=False, trust_env=False,
+        **egress.client_options(ISSUER, transport=transport),
     )
 
 

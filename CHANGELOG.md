@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.12 — 2026-12-17
+
+- Proxy and private certificate authority support for enterprise networks (#156). Two new
+  settings, `NETCONVERTER_HTTPS_PROXY` (an `http://` or `https://` proxy, with an optional
+  user name and password) and `NETCONVERTER_CA_BUNDLE` (a PEM file of extra CA certificates),
+  apply to every connection the client makes: the API, sign-in, the MCP bridge, the in-app
+  model provider, the update check and download, and, on macOS and Linux, the `uv` step of
+  `netconverter update`. See [Enterprise networks](docs/ENTERPRISE-NETWORK.md).
+  - With neither set, nothing changes: a direct connection with the bundled public roots.
+  - The general-purpose `HTTPS_PROXY`, `SSL_CERT_FILE` and similar variables stay ignored
+    for the client's own connections, as before.
+  - The CA bundle adds to the bundled public roots and never replaces them. No setting turns
+    TLS verification off.
+  - An invalid value stops any command that connects, and `netconverter mcp` at start, with
+    exit code 4 and one line that names the variable, never its value. Nothing is sent and
+    nothing falls back to a direct connection. `netconverter whoami` reports it instead.
+  - `localhost`, `127.0.0.0/8` and `::1` are always reached directly.
+  - `netconverter whoami` has a new `egress` object: the proxy's scheme, host and port,
+    whether it has a user name and password, and the bundle path with its certificate count.
+    The proxy user name and password themselves are never printed or logged.
+  - `netconverter connect codex` forwards both variables to the bridge by name; run it again
+    to add them to an existing Codex entry. Gemini CLI drops a proxy URL that holds a user
+    name and password, and AI clients started outside your shell do not see its variables:
+    the guide shows where to set them for those.
+  - Limits: SOCKS proxies are refused; proxy authentication is Basic only (no NTLM or
+    Kerberos); a symbolic link to the bundle is refused. On Windows, `netconverter update`
+    prints a PowerShell block for you to run, and its `uv` step does not get these settings:
+    set `HTTPS_PROXY` and `SSL_CERT_FILE` in that session (see the guide). Not yet checked on
+    a real corporate proxy, a real TLS-inspection CA, an `https://` proxy or a Windows host.
+- Release tooling (#150): the release workflow now refuses a changelog whose text would be
+  left out of the release notes, and its GitHub Release step retries and completes a release
+  that an earlier failed attempt left as a draft. Nothing changes in the installed client.
+- Commands, MCP bridge tools and conversion results are otherwise unchanged from 0.8.11.
+
 ## 0.8.11 — 2026-12-17
 
 - Dependencies: `httpx` 0.29.0 (was 0.28.1) and `pydantic` 2.14.4 (was 2.13.5). The pydantic

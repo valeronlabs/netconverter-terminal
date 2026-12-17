@@ -8,6 +8,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import httpx
+from . import egress
 
 DEFAULT_BASE = "https://api.netconverter.ai/external/v1"
 MAX_DOCUMENT_EXPORT_BYTES = 100 * 1024 * 1024
@@ -149,9 +150,9 @@ class Client:
             base_url=base.rstrip("/") + "/",
             timeout=60,
             auth=BearerAuth(self.credential),
-            transport=transport,
             follow_redirects=False,
             trust_env=False,
+            **egress.client_options(base, transport=transport),
         )
 
     def close(self):

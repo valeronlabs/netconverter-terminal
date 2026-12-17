@@ -75,7 +75,12 @@ kind of credential is present but not used, the command prints one line on stder
 the one in use (stdout and `--json` output are unchanged). `netconverter whoami` reports
 `credential.commands` and `credential.bridge` (the same unless `NETCONVERTER_MCP_AUTH` or
 an untrusted MCP URL differs), and `credential.unused` names a stored key or sign-in that
-is present but ignored; it never prints a key, a key prefix or a token. Until 0.8.4, plain
+is present but ignored; it never prints a key, a key prefix or a token. `egress` shows the
+effective network path: `{"mode": "direct"}`, or the proxy as scheme, host and port with
+`proxy_source` (`NETCONVERTER_HTTPS_PROXY`) and `proxy_auth` (true/false, never the user name
+or password), and an extra CA bundle as `ca_bundle` with `ca_certificates`; an invalid setting
+shows `{"mode": "invalid", "error": ...}` and every networked command refuses until it is fixed
+([ENTERPRISE-NETWORK.md](ENTERPRISE-NETWORK.md)). Until 0.8.4, plain
 commands used a stored key before the sign-in; `NETCONVERTER_AUTH=key` keeps that.
 
 ## Conversion settings
@@ -506,7 +511,7 @@ sentence that names the reason (the server's own reason when it sent one).
 | `1` | The command ran but did not succeed (a change was not applied, an update or model check failed) |
 | `2` | Usage: unknown command or option, missing or unknown `--vendor` |
 | `3` | Sign-in: not signed in, sign-in rejected or the keyring is locked, or the credential lacks the entitlement (HTTP 401/403) |
-| `4` | Input refused: a missing, empty, oversized or out-of-workspace file, malformed `--options`, or the server's 400/404/409/413/422 reason |
+| `4` | Input refused: a missing, empty, oversized or out-of-workspace file, malformed `--options`, an invalid `NETCONVERTER_HTTPS_PROXY` or `NETCONVERTER_CA_BUNDLE`, or the server's 400/404/409/413/422 reason |
 | `5` | NetConverter unreachable or failing: connection error, HTTP 429, 5xx |
 | `130` | Cancelled with Ctrl-C ("Cancelled. Nothing was saved.") |
 
@@ -519,6 +524,8 @@ file is reported as a missing file, never as "not signed in".
 | --- | --- |
 | `netconverter` not found | Run `uv tool update-shell`, open a new Terminal, then `netconverter --help` |
 | Setup suggests localhost | Run `netconverter --server https://api.netconverter.ai/external/v1 setup` to replace earlier demo settings |
+| Connection failed behind a corporate proxy or TLS inspection | Set `NETCONVERTER_HTTPS_PROXY` and, for a private CA, `NETCONVERTER_CA_BUNDLE` (ambient `HTTPS_PROXY` / `SSL_CERT_FILE` are ignored); check `egress` in `netconverter whoami` ([ENTERPRISE-NETWORK.md](ENTERPRISE-NETWORK.md)) |
+| `NETCONVERTER_HTTPS_PROXY is not valid` / `NETCONVERTER_CA_BUNDLE is not valid` | Nothing was sent. Fix the named variable as the message says, or unset it |
 | 401 / invalid key | Rerun `login`; verify your issued key, its server, and whether it was revoked |
 | 403 / restricted access | The credential lacks that permission (for example a pilot key on a non-ASA source); `netconverter capabilities` shows what it can do |
 | 413 / file too large | Check `wc -c FILE` against the limit in `/refresh` (5 MB full API, 50 KB trial and pilot keys) |

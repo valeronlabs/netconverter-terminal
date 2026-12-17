@@ -316,7 +316,11 @@ this detects a corrupted or swapped download, not a compromised release.
 
 Production uses HTTPS with certificate verification. The client rejects plain
 HTTP except explicit loopback addresses for development, ignores environment
-proxy settings, and does not follow redirects. Local downloaded artifacts are
+proxy and certificate settings (`HTTPS_PROXY`, `SSL_CERT_FILE` and the like), and does
+not follow redirects. On a managed network, `NETCONVERTER_HTTPS_PROXY` names an explicit
+proxy and `NETCONVERTER_CA_BUNDLE` adds CA certificates to the bundled public roots;
+verification cannot be turned off, loopback is never proxied, and proxy credentials are
+never printed or logged ([ENTERPRISE-NETWORK.md](ENTERPRISE-NETWORK.md)). Local downloaded artifacts are
 **ordinary files**; there is no password-encrypted output bundle in this release.
 Use your OS storage protection and organization policy for files at rest.
 

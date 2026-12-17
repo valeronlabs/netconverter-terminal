@@ -33,6 +33,12 @@ BRIDGE_ENV = (
     "NETCONVERTER_KEYRING_TIMEOUT_S", "NETCONVERTER_CREDENTIAL_STORE", "NETCONVERTER_CREDENTIAL_FILE",
     "NETCONVERTER_CREDENTIAL_PASSPHRASE", "NETCONVERTER_CREDENTIAL_PASSPHRASE_FILE",
 )
+# Managed egress (#156). Codex clears the environment, so it forwards these by name (the proxy URL and
+# any userinfo stay in your environment). Gemini passes them through already (no sensitive word in the
+# name), except a proxy URL with userinfo, which its value filter removes (documented as a manual
+# step); a "$NAME" reference to an unset variable could reach the bridge as literal text, which
+# the egress check refuses; so they are not written into Gemini's env.
+EGRESS_ENV = ("NETCONVERTER_HTTPS_PROXY", "NETCONVERTER_CA_BUNDLE")
 GEMINI_TRUST = ("Gemini CLI starts MCP servers only in a trusted folder: trust the folder you run "
                 "gemini in when it asks, or with /permissions (or `gemini trust`).")
 
@@ -713,7 +719,7 @@ def plan(key: str, root: Path) -> Change:
     if key == "codex":
         path = _codex_path()
         # Codex clears the server's environment; env_vars forwards these by name (values stay in yours).
-        forward = [*BRIDGE_ENV, "DBUS_SESSION_BUS_ADDRESS"]
+        forward = [*BRIDGE_ENV, *EGRESS_ENV, "DBUS_SESSION_BUS_ADDRESS"]
         block = (f"\n[mcp_servers.{SERVER_NAME}]\ncommand = {json.dumps(exe)}\n"
                  f"args = {json.dumps(_args(root))}\nenv_vars = {json.dumps(forward)}\n")
         existing = _codex_servers().get(SERVER_NAME)

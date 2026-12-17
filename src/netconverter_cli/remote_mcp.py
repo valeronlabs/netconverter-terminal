@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 import httpx
+from . import egress
 
 from . import exposure as _exposure
 from .api import BearerAuth, as_credential, check_url
@@ -51,9 +52,9 @@ class RemoteMCP:
         self.http = httpx.Client(
             timeout=90,
             auth=BearerAuth(self.credential),
-            transport=transport,
             follow_redirects=False,
             trust_env=False,
+            **egress.client_options(self.url, transport=transport),
         )
         self.client_version = client_version
         self.session_id: str | None = None
