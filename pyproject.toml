@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "netconverter-cli"
-version = "0.8.10"
+version = "0.8.11"
 description = "NetConverter Terminal — any-vendor network configuration migration, validation and optimization, and a local MCP bridge for your AI assistant"
 readme = "README.md"
 license = "LicenseRef-NetConverter-Proprietary"
@@ -29,7 +29,7 @@ classifiers = [
   "Topic :: System :: Networking :: Firewalls",
   "Topic :: Utilities",
 ]
-dependencies = ["httpx==0.28.1", "textual==8.2.8", "keyring==25.7.0", "pydantic==2.13.5",
+dependencies = ["httpx==0.29.0", "textual==8.2.8", "keyring==25.7.0", "pydantic==2.14.4",
                 "cryptography==50.0.2"]
 
 [project.urls]

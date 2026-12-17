@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.11 — 2026-12-17
+
+- Dependencies: `httpx` 0.29.0 (was 0.28.1) and `pydantic` 2.14.4 (was 2.13.5). The pydantic
+  update closes four medium-severity advisories: GHSA-gj4f-r7mf-jjxh, GHSA-955g-x97g-8mcp,
+  GHSA-qpmf-fgh3-ff25 and GHSA-3r8g-cqwr-jr29. The client uses pydantic only to check
+  diagram requests, and a review found none of the four reachable there. Update so that a
+  dependency scan of your install reports none of them (#145, #146).
+- [Verification status](docs/VERIFICATION.md) now has a section for 0.8.10: what was checked
+  on that release, with the numbers, and what was not (#153). It had stopped at 0.7.3.
+- Commands, MCP bridge tools and conversion results are unchanged from 0.8.10.
+
 ## 0.8.10 — 2026-12-16
 
 - The MCP bridge now asks before `propose_operations` (stores a new decision revision) and
