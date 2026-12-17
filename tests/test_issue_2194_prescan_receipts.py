@@ -54,9 +54,17 @@ def error(result):
 def test_review_and_receipt_tools_are_discovered_without_another_form(tmp_path):
     bridge, remote = make_bridge(tmp_path)
     assert set(TOOLS) <= {item["name"] for item in bridge.list_tools()}
-    for tool in TOOLS[:2]:
-        assert not bridge.call(tool, {"job_id": REQUEST["job_id"]})["isError"]
-    assert [name for name, _ in remote.calls] == list(TOOLS[:2])
+    # #81: opening the review is a write and is asked once; reading the receipt is not asked,
+    # and the receipt submission below needs no second question.
+    asked = []
+    bridge.confirm_apply = lambda details: asked.append(details["tool"]) or "accept"
+    review = {"job_id": REQUEST["job_id"], "revision": 0, "idempotency_key": "synthetic-review-req"}
+    assert not bridge.call("request_submission_review", dict(review))["isError"]
+    assert asked == ["request_submission_review"]
+    bridge.confirm_apply = lambda _: pytest.fail("Repeated approval form")
+    assert not bridge.call("get_submission_approval", {"job_id": REQUEST["job_id"]})["isError"]
+    assert not bridge.call("submit_conversion", dict(REQUEST))["isError"]
+    assert [name for name, _ in remote.calls] == list(TOOLS)
 
 
 def test_server_receipt_submission_does_not_repeat_confirmation(tmp_path):

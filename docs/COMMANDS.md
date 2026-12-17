@@ -244,19 +244,20 @@ Every conversion is asked once, grant or no grant, by the bridge's form or by th
   are skipped. The revision must be given: a call without an explicit integer `revision` (0-10000;
   0 is the generated document) is refused with `invalid_arguments` before anything is asked or
   sent, and the refusal tells the assistant to read the current revision with
-  `get_decision_document`. A job id other than letters, digits, `_` and `-` is refused the same
-  way. The bridge refuses an `acknowledge` outside the server's bounds (a list of at most 50 keys
+  `get_decision_document`. The prescan job id must be given too, letters, digits, `_` and `-`
+  only, or the call is refused the same way (#123). The bridge refuses an `acknowledge` outside the server's bounds (a list of at most 50 keys
   of 1-120 characters) before asking, so every key can be shown.
 - `submit_file` with job type `convert` shows the file, its full sha256 and the vendor pair.
 
 The single-use `confirm_token` handed out when the client cannot show the form is bound to every
 argument of that call: a token issued for one revision, one `acknowledge` list, one file content or
-one pair is refused for another. The bridge does not confirm `propose_operations` (terminal #81),
-grant or no grant, so the conversion question is where the revision and the skipped decisions are
-shown. Job options the assistant passes to a covered upload are not part of the grant.
+one pair is refused for another. `propose_operations` and `request_submission_review` are asked
+too (terminal #81), grant or no grant; the conversion question still shows the revision and the
+skipped decisions. Job options the assistant passes to a covered upload are not part of the grant.
 
 Everything else is asked exactly as before: another file, changed bytes, another pair or job type,
-`rerun_job`, `apply_mapping_answers`, `start_job`, `start_prescan`, and every upload after the grant
+`rerun_job`, `apply_mapping_answers`, `start_job`, `start_prescan`, `propose_operations`,
+`request_submission_review`, and every upload after the grant
 expires, runs out of uses or is revoked. An exposure change (`privacy level` to another level or
 other sections) ends every grant typed before it, used or not, in every bridge and after a restart,
 even when the level is later changed back; `privacy level` naming the level already in force changes
@@ -335,9 +336,10 @@ none).
 
 ### Confirmation by client
 
-The bridge asks you before `submit_file` uploads a file, and before `submit_conversion`,
-`apply_mapping_answers`, `rerun_job`, `start_job` or `start_prescan` queue work. How it asks depends
-on your assistant.
+The bridge asks you before `submit_file` uploads a file, before `submit_conversion`,
+`apply_mapping_answers`, `rerun_job`, `start_job` or `start_prescan` queue work, and before the
+guided writes `propose_operations` (stores a new decision revision) and `request_submission_review`
+(opens a portal review of one revision) are sent (#81). How it asks depends on your assistant.
 
 **It shows the form.** When the assistant advertises form elicitation in `initialize` (Claude Code,
 Codex, Cursor CLI), the bridge asks in the assistant's own dialog, for example "Upload <path>
@@ -360,8 +362,13 @@ the form request with an error (#121). Nothing is sent: the tool returns `confir
 sent, the same facts the form shows: for `submit_conversion` the prescan id, the decision revision,
 the decisions marked skipped and any target override; for a one-shot convert the file, its sha256
 and the vendor pair; for an analysis upload the file, its sha256, the job type and the vendors; for
-`rerun_job`, `apply_mapping_answers`, `start_job` and `start_prescan` the job or uploaded file and
-the route. The assistant asks you in the conversation and repeats the call with `confirm_token` only
+`rerun_job`, `start_job` and `start_prescan` the job or uploaded file and the route; for
+`apply_mapping_answers` the job id, how many answers and a preview of them; for `propose_operations`
+the prescan id, the `base_sha256` (or that none was given), how many changes and a preview of them;
+for `request_submission_review` the prescan id, the decision revision, the decisions marked skipped
+and any target override. A preview lists at most 10 entries as `name = value` (each cut at 60
+characters, odd characters escaped, credential values replaced by `<secret>`) and says how many more
+there are. The assistant asks you in the conversation and repeats the call with `confirm_token` only
 after your yes. Earlier releases sent the call unasked here, leaving the assistant's own tool
 approval as the only question.
 
@@ -375,11 +382,24 @@ the assistant has to make a second call carrying the token; it does not stop an 
 not ask or that answers for you, because the bridge cannot see the conversation. Your assistant's own
 tool-approval prompt, where it has one, is the other check.
 
+**An explicit job (#81, #123).** `submit_conversion`, `apply_mapping_answers`, `propose_operations`,
+`request_submission_review` and `rerun_job` need an explicit `job_id`: a call without one (or with
+one other than letters, digits, `_` and `-`) is refused with `invalid_arguments` before anything is
+asked or sent, also under `--no-upload-confirm`. Earlier releases asked `apply_mapping_answers`
+for "the selected job", and a `select_job` between the question and the confirmed call could move
+the yes to another job, and an ordinary `submit_conversion` without one was asked the same way; a
+client that relied on `select_job` for either now gets the refusal and passes the job id. The token binds the tool, every argument and so that job: a
+token issued for one job is refused for another. Before asking, the bridge also refuses what it
+could not show in full: `request_submission_review` without an integer `revision` (0-10000) or a
+stable `idempotency_key` (8-128 letters, digits, `_`, `-`), `propose_operations` with more than 50
+changes or a `base_sha256` that is not 64 lowercase hex characters, `apply_mapping_answers` with
+more than 200 answers, and an `acknowledge` list outside the server's bounds.
+
 What the bridge still sends without asking:
 
-| Case | `submit_file` (any job type) | `submit_conversion`, `apply_mapping_answers`, `rerun_job`, `start_job`, `start_prescan` |
+| Case | `submit_file` (any job type) | `submit_conversion`, `apply_mapping_answers`, `rerun_job`, `start_job`, `start_prescan`, `propose_operations`, `request_submission_review` |
 | --- | --- | --- |
-| `--no-upload-confirm` / `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` | sent; the assistant's own tool approval is the only question | sent; the assistant's own tool approval is the only question (the flag covers "an upload or a queued conversion") |
+| `--no-upload-confirm` / `NETCONVERTER_MCP_UPLOAD_CONFIRM=0` | sent; the assistant's own tool approval is the only question | sent; the assistant's own tool approval is the only question (the flag covers "an upload, a queued job or a guided write") |
 | A `netconverter authorize` grant covers the file | sent for `prescan`, `validate`, `optimize`, one use spent; `convert` is asked | never covered: asked |
 | `submit_conversion` with a server approval receipt (`draft_id`, `approval_ref`) | — | sent; the portal review is the approval |
 
@@ -393,7 +413,8 @@ assistant is told not to change its MCP configuration itself.
 server environment) is the operator's explicit choice to rely on the assistant's own tool approval
 for everything the bridge would otherwise ask, including conversions: with it the bridge sends no form
 and no `confirm_token` in any of the three client cases, for uploads, `submit_conversion`,
-`apply_mapping_answers`, `rerun_job`, `start_job` and `start_prescan` alike. It is the one case in
+`apply_mapping_answers`, `rerun_job`, `start_job`, `start_prescan`, `propose_operations` and
+`request_submission_review` alike. It is the one case in
 which the bridge itself does not ask before a conversion. Without the flag, every client case is
 asked: by the form, or by the in-conversation token.
 
@@ -418,8 +439,11 @@ exposure level. `--guided` keeps its own prompts (`migration-studio`, `pre-cutov
 2. `list_operations`, `get_decision_document` and `validate_decision_document` with
    `job_id=psc_…` read the decisions the prescan found.
 3. With your OK, `propose_operations(job_id, changes, base_sha256)` records each choice as a new
-   revision, and `submit_conversion(job_id, revision)` queues the conversion (confirmed like an
-   upload); it answers with the new `tra_` job id. `wait_for_job` and `download` as usual.
+   revision (the bridge asks first, naming the prescan, the base sha256 and the changes), and
+   `submit_conversion(job_id, revision)` queues the conversion (confirmed like an upload); it
+   answers with the new `tra_` job id. Where the account requires portal review,
+   `request_submission_review(job_id, revision, idempotency_key)` is asked first too (see
+   [PRESCAN_APPROVAL.md](PRESCAN_APPROVAL.md)). `wait_for_job` and `download` as usual.
 
 The guided tools are in the default list only, so they need exposure level `full`:
 run `netconverter privacy level full` in a terminal in the folder, then reconnect the assistant's

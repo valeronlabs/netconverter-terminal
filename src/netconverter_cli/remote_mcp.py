@@ -11,6 +11,7 @@ import json
 
 import httpx
 
+from . import exposure as _exposure
 from .api import BearerAuth, as_credential, check_url
 from .clerk import ClerkError, ClerkSession
 
@@ -118,7 +119,7 @@ class RemoteMCP:
             return self._from_sse(response.text, payload.get("id"))
         try:
             return response.json()
-        except ValueError:
+        except (ValueError, RecursionError):  # #110: nesting past the parser is invalid too
             raise RemoteError("invalid_response", "Remote MCP returned invalid JSON") from None
 
     @staticmethod
@@ -134,7 +135,7 @@ class RemoteMCP:
         for event in events:
             try:
                 message = json.loads(event)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(message, dict) and message.get("id") == request_id and (
                 "result" in message or "error" in message
@@ -236,10 +237,10 @@ def _account_data(payload) -> list[dict]:
         candidates.append(payload.get("structuredContent"))
         for item in payload.get("content") or []:
             if isinstance(item, dict) and isinstance(item.get("text"), str):
-                try:
-                    candidates.append(json.loads(item["text"]))
-                except ValueError:
-                    continue
+                # #110: a repeated key or nesting past the parser is no answer at all.
+                parsed = _exposure.parse_json_text(item["text"])
+                if parsed is not _exposure.NOT_JSON and parsed is not _exposure.UNSAFE_JSON:
+                    candidates.append(parsed)
     out = []
     for candidate in candidates:
         data = candidate.get("data") if isinstance(candidate, dict) else None
@@ -256,10 +257,10 @@ def _view_mode_of(payload) -> str | None:
         candidates.append(payload.get("structuredContent"))
         for item in payload.get("content") or []:
             if isinstance(item, dict) and isinstance(item.get("text"), str):
-                try:
-                    candidates.append(json.loads(item["text"]))
-                except ValueError:
-                    continue
+                # #110: a repeated key or nesting past the parser is no answer at all.
+                parsed = _exposure.parse_json_text(item["text"])
+                if parsed is not _exposure.NOT_JSON and parsed is not _exposure.UNSAFE_JSON:
+                    candidates.append(parsed)
     for candidate in candidates:
         data = candidate.get("data") if isinstance(candidate, dict) else None
         data = data if isinstance(data, dict) else candidate

@@ -17,6 +17,7 @@ The workflow runs only in this public repository.
   entry of `uv.lock`, and the README version banner matches
   (`python3 scripts/sync_readme_version.py`; a test fails when it differs).
 - `CHANGELOG.md` has a `## <version> — <date>` section at the top; it becomes the release notes.
+  Before tagging, the Unreleased entries move under the new version heading.
 - The test suite (`uv run pytest tests -q`), `uv build` and `uvx twine check --strict dist/*`
   pass before the tag.
 

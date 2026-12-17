@@ -143,21 +143,22 @@ types. It never covers a conversion, decisions or skipped decisions (owner decis
 `submit_conversion`, and `submit_file` with job type `convert`, are asked once every time, and the
 question shows the job id, a target vendor override, the decision revision and every decision
 marked skipped (`acknowledge` keys and their count, or that none are skipped), or for a one-shot
-convert the file, its sha256 and the vendor pair. `submit_conversion` without an explicit integer
-`revision` (0 = the generated document) is refused before asking: read the current revision with
-`get_decision_document` and pass it. A `confirm_token` is bound to those values. The bridge does not
-confirm `propose_operations` (terminal #81), so the conversion question is the step that shows them. A
-grant never stands in for server authority: an `approval_required` refusal still needs its portal
-review, the approval-receipt path is unchanged, and `rerun_job`, `apply_mapping_answers`,
-`start_job`, `start_prescan`, `propose_operations` and `request_submission_review` keep their
-current behaviour. Grants are re-read on every call, so `netconverter authorize --revoke` and expiry
+convert the file, its sha256 and the vendor pair. `submit_conversion` without an explicit prescan `job_id`
+or integer `revision` (0 = the generated document) is refused before asking: read the current revision with
+`get_decision_document` and pass it. A `confirm_token` is bound to those values. A grant never
+covers `propose_operations` or `request_submission_review` either (terminal #81): both are asked
+every time. A grant never stands in for server authority: an `approval_required` refusal still needs
+its portal review, the approval-receipt path is unchanged, and `rerun_job`, `apply_mapping_answers`,
+`start_job` and `start_prescan` are asked as before. Grants are re-read on every call, so `netconverter authorize --revoke` and expiry
 take effect without restarting the bridge. The phrase check is a terminal check, not proof that a
 person typed, and the grant file carries no MAC (see the residual risk in COMMANDS.md).
 
 ## Confirmation by client (#121)
 
-Outside `--guided`, the bridge asks before `submit_file` uploads and before `submit_conversion`,
-`apply_mapping_answers`, `rerun_job`, `start_job` and `start_prescan` queue work. Three client cases:
+Outside `--guided`, the bridge asks before `submit_file` uploads, before `submit_conversion`,
+`apply_mapping_answers`, `rerun_job`, `start_job` and `start_prescan` queue work, and before the
+guided writes `propose_operations` (a new decision revision) and `request_submission_review` (a
+portal review of one revision) are sent (#81). Three client cases:
 
 - **The client shows the form**: the question is the bridge's form in the client.
 - **The client answers the form without showing it** (an instant decline, or an accept with no box):
@@ -167,7 +168,16 @@ Outside `--guided`, the bridge asks before `submit_file` uploads and before `sub
   to the form request): nothing is sent; `confirmation_required` with `reason: client_has_no_forms`,
   a single-use `confirm_token` and a message with the facts the form would show (for a conversion the
   prescan id, the revision, the decisions marked skipped and any target override; for a one-shot
-  convert the file, its sha256 and the vendor pair).
+  convert the file, its sha256 and the vendor pair; for `propose_operations` the prescan id, the
+  `base_sha256`, how many changes and a preview of them; for `request_submission_review` the prescan
+  id, the revision, the decisions marked skipped and any target override; for
+  `apply_mapping_answers` the job id, how many answers and a preview of them). A preview shows at
+  most 10 entries, each cut at 60 characters, escaped, with credential values replaced.
+
+`submit_conversion`, `apply_mapping_answers`, `propose_operations`, `request_submission_review` and
+`rerun_job` need an explicit `job_id`; without one the call is refused before anything is asked or sent (#123: the
+question used to say "the selected job", and a `select_job` in between could move the yes to another
+job). A token issued for one job is refused for another.
 
 In both conversation cases the assistant must ask the person and repeat the call with the token only
 after a yes. The token is single use, valid 10 minutes, bound to every argument and the exposure
@@ -175,7 +185,7 @@ level, void after a sign-in or exposure change, and refused together with an app
 depends on the assistant asking: it guards against a silent or accidental start, not against a client
 that will not ask or answers for the person, because the bridge cannot see the conversation.
 
-Still sent without a bridge question: every `submit_file` and every job-starting tool above under
+Still sent without a bridge question: every `submit_file` and every tool above under
 `--no-upload-confirm` / `NETCONVERTER_MCP_UPLOAD_CONFIRM=0`, the operator's explicit choice to rely on
 the assistant's own tool approval for everything the bridge would otherwise ask, including
 conversions (the one case in which the bridge does not ask before a conversion); an analysis upload a

@@ -489,5 +489,7 @@ def test_json_string_with_duplicate_keys_falls_back_to_the_text_rules():
     # the first value; the original text must not be returned as it is.
     inner = '{"password": "' + MARKER + '", "password": ""}'
     assert not _visible(_strip({"message": inner}))
+    # #110: the text rules cannot see a credential named by a sibling field (the pair
+    # rule), so a repeated key is withheld rather than text-stripped, even when clean.
     clean = '{"zone": "inside", "zone": "outside"}'
-    assert _strip({"message": clean}) == {"message": clean}
+    assert _strip({"message": clean}) == {"message": exposure.UNFILTERABLE}

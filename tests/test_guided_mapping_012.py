@@ -96,7 +96,9 @@ def test_declined_apply_sends_nothing(tmp_path):
     result = bridge.call("apply_mapping_answers", {"job_id": "tra_0123456789abcdef", **ANSWERS})
     body = json.loads(result["content"][0]["text"])
     assert result["isError"] is True and body["error"] == "apply_declined"
-    assert seen == [{"job_id": "tra_0123456789abcdef", "answers": 1}]
+    # #123: the question names the explicit job and previews the answers, not only their count.
+    assert seen == [{"tool": "apply_mapping_answers", "job_id": "tra_0123456789abcdef", "answers": 1,
+                     "preview": ["zone:<name:zone-a1b2> = trust"]}]
     assert "apply_mapping_answers" not in server.calls()
 
 

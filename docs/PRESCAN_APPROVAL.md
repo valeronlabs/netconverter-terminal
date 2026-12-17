@@ -10,6 +10,18 @@ revision, target, and acknowledged warnings. The review URL opens the server's
 human approval ceremony. A URL, pending response, assistant statement, or local
 `confirm_token` is not a server approval receipt.
 
+`propose_operations` and `request_submission_review` are writes: the bridge asks
+the user before sending either (#81), by the client's form or, where the client
+cannot show one, by a single-use `confirm_token` the assistant may use only after
+the user says yes in the conversation. The review question names the prescan ID,
+the revision, the decisions marked skipped and any target override; the call needs
+an explicit `job_id`, an integer `revision` and a stable `idempotency_key`, or it is
+refused before anything is asked or sent. That local question records the user's
+intent to request a review; it is not approval, and the bridge cannot stop an
+assistant that answers for the user. A `netconverter authorize` grant never
+covers either call; `--no-upload-confirm` removes these questions as it removes
+the others.
+
 Once the user approves, retrieve the receipt and call `submit_conversion` with
 the prescan ID and revision, `draft_id`, `approval_ref`, and a stable
 `idempotency_key`. The bridge forwards these handles without another queue

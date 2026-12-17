@@ -806,7 +806,7 @@ def parser():
                           "the guided-migration tools, prescan to submit_conversion, need it)")
     mcp.add_argument("--no-upload-confirm", dest="upload_confirm", action="store_false",
                      default=mcp_upload_confirm_default(),
-                     help="never send a confirmation form before an upload or a queued conversion; the AI "
+                     help="never send a confirmation form before an upload, a queued job or a guided write; the AI "
                           "client's own tool approval confirms instead (for clients that decline forms "
                           "unseen, e.g. ChatGPT, Claude Code; NETCONVERTER_MCP_UPLOAD_CONFIRM=0)")
     mcp.add_argument("--workspace", default=argparse.SUPPRESS, help="folder the file tools may read and write")

@@ -139,7 +139,10 @@ def test_default_view_lists_the_guided_tools_and_only_submit_conversion(workspac
     assert set(GUIDED_TOOLS) <= set(tools) and "submit_job" not in tools
     assert "set_view_level" in tools and "set_view_level" not in REMOTE_TOOLS_STRICT
     assert "confirm_token" in tools["submit_conversion"]["inputSchema"]["properties"]
-    assert "confirm_token" not in tools["propose_operations"]["inputSchema"].get("properties", {})
+    # #81: propose_operations writes a decision revision, so it is confirmed like the others.
+    assert "confirm_token" in tools["propose_operations"]["inputSchema"]["properties"]
+    assert "confirm_token" in tools["request_submission_review"]["inputSchema"]["properties"]
+    assert "confirm_token" not in tools["list_operations"]["inputSchema"].get("properties", {})
     assert not set(GUIDED_TOOLS) & REMOTE_TOOLS_STRICT  # the strict view lists none of them
 
 
@@ -163,15 +166,19 @@ def test_account_names_write_tools_the_server_does_not_list(workspace):
     assert "propose_operations, submit_conversion" in guided["note"] and "write_tools_enabled" in guided["note"]
 
 
-def test_guided_reads_and_propose_pass_through_unconfirmed(workspace):
+def test_guided_reads_pass_through_unconfirmed_and_propose_is_asked(workspace):
     bridge, _, remote_server = bridge_for(workspace)
-    bridge.confirm_apply = lambda details: pytest.fail("reads and propose are not confirmed")
+    bridge.confirm_apply = lambda details: pytest.fail("reads are not confirmed")
     for name, args in (("list_operations", {"job_id": "psc_0123456789ab"}),
                        ("get_decision_document", {"job_id": "psc_0123456789ab"}),
-                       ("validate_decision_document", {"job_id": "psc_0123456789ab"}),
-                       ("propose_operations", {"job_id": "psc_0123456789ab", "changes": [],
-                                               "base_sha256": "a" * 64})):
+                       ("validate_decision_document", {"job_id": "psc_0123456789ab"})):
         assert bridge.call(name, args)["isError"] is False
+    # #81: propose_operations stores a revision; it is asked first, and the answer decides.
+    asked = []
+    bridge.confirm_apply = lambda details: asked.append(details["tool"]) or "accept"
+    assert bridge.call("propose_operations", {"job_id": "psc_0123456789ab", "changes": [],
+                                              "base_sha256": "a" * 64})["isError"] is False
+    assert asked == ["propose_operations"]
     assert [c["name"] for c in remote_calls(remote_server)][-4:] == ["list_operations", "get_decision_document",
                                                                     "validate_decision_document",
                                                                     "propose_operations"]

@@ -146,16 +146,34 @@ GUIDED_TOOLS = GUIDED_READ_TOOLS + GUIDED_WRITE_TOOLS
 # ``submit_*`` stays blocked (a remote submit would take configuration text through the
 # model); submit_conversion takes only a prescan id and a revision.
 SUBMIT_ALLOWED = frozenset({"submit_conversion"})
-# Remote calls that queue work: confirmed with the user first, like an upload.
+# Remote calls that queue work or write tenant state: confirmed with the user first, like an
+# upload. #81: propose_operations stores a decision revision and request_submission_review
+# opens a portal review; neither queues a conversion, both are writes.
 CONFIRM_REMOTE = frozenset({"apply_mapping_answers", "submit_conversion",
-                            "rerun_job", "start_job", "start_prescan"})
+                            "rerun_job", "start_job", "start_prescan",
+                            "propose_operations", "request_submission_review"})
+# Arguments a confirmed tool must carry, advertised as required and refused locally when
+# absent: the question has to name the exact job and revision (#81, #123, owner decision
+# 2026-12-03 for submit_conversion's revision).
+CONFIRM_REQUIRED = {
+    "rerun_job": ("job_id", "idempotency_key"),  # bind to a job; safe retry
+    "submit_conversion": ("job_id", "revision"),  # #123 review: the prescan, never "the selected job"
+    "apply_mapping_answers": ("job_id",),  # #123 option 1: never "the selected job"
+    "propose_operations": ("job_id", "changes"),
+    "request_submission_review": ("job_id", "revision", "idempotency_key"),
+}
+MAX_CHANGES = 50  # the server's propose_operations schema bound
+MAX_ANSWERS = 200  # the server's guided-mapping answers schema bound
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+_REVIEW_KEY = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")  # the server's request_submission_review bound
 PRESCAN_NEXT_STEPS = (
     "The job stops at the prescan; nothing is converted yet. When wait_for_job reports it "
     "completed, call list_operations, get_decision_document and validate_decision_document "
     "with this job_id. Ask the user about every decision (never assume skip), record the "
-    "choices with propose_operations (pass base_sha256), then validate the exact revision. "
-    "If the account requires prescan human approval, use request_submission_review for that "
-    "revision and have the user complete its portal review. Read get_submission_approval; "
+    "choices with propose_operations (pass this job_id and base_sha256), then validate the exact "
+    "revision. If the account requires prescan human approval, use request_submission_review with "
+    "this job_id for that revision and have the user complete its portal review. The bridge asks "
+    "the user before each of these writes, as before an upload. Read get_submission_approval; "
     "only a server-issued approved receipt authorizes submit_conversion with the same revision, "
     "draft_id, approval_ref and a stable idempotency_key. That receipt needs no second bridge "
     "confirmation. A pending review URL is not approval. Otherwise call submit_conversion with "
@@ -181,8 +199,9 @@ UPLOAD_CONFIRM_ENV = "NETCONVERTER_MCP_UPLOAD_CONFIRM"
 UPLOAD_FLAG_ADVICE = (
     f"they can start the bridge with --no-upload-confirm (or set {UPLOAD_CONFIRM_ENV}=0 in the AI client's MCP "
     "server environment) and restart the client, so the client's own tool approval confirms each upload. "
-    "The flag also removes the bridge's question before every queued conversion or job (submit_conversion, "
-    "apply_mapping_answers, rerun_job, start_job, start_prescan). "
+    "The flag also removes the bridge's question before every queued conversion or job and every guided "
+    "write (submit_conversion, apply_mapping_answers, rerun_job, start_job, start_prescan, propose_operations, "
+    "request_submission_review). "
     "That is the user's decision: do not change the MCP server configuration yourself.")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 # Inside "..." none of these is special to cmd.exe or PowerShell; anything else drops the command.
@@ -282,14 +301,8 @@ def apply_exposure(result: dict, exposure) -> dict:
     content = []
     for item in out.get("content") or []:
         if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
-            try:
-                parsed = json.loads(item["text"])
-            except ValueError:
-                text = _exposure.WITHHELD if exposure.level == "none" else _exposure.strip_secrets(item["text"])
-            else:
-                projected = _exposure.project(parsed, exposure)
-                text = item["text"] if projected == parsed else json.dumps(projected)
-            item = {**item, "text": text}
+            # #110: a repeated key or nesting past the parser is withheld, never returned as served.
+            item = {**item, "text": _exposure.filter_text(item["text"], exposure)}
         elif exposure.level == "none":
             continue  # images, embedded resources: not a verdict or a count
         else:
@@ -686,7 +699,7 @@ class Bridge:
         # The same for CONFIRM_REMOTE: asked before remote work is queued.
         self.confirm_apply = None
         # False (--no-upload-confirm, NETCONVERTER_MCP_UPLOAD_CONFIRM=0): never send a form or a
-        # token for an upload or a queued conversion (as its CLI help says); the AI client's own
+        # token for an upload, a queued job or a guided write (as its CLI help says); the AI client's own
         # tool approval is the confirmation (#37).
         self.upload_confirm = bool(upload_confirm)
         # In-conversation confirmations (#37): token -> (binding, expiry), single use.
@@ -1638,9 +1651,7 @@ class Bridge:
                 properties = schema.setdefault("properties", {})
                 if isinstance(properties, dict):
                     properties.setdefault("confirm_token", CONFIRM_TOKEN_SCHEMA)
-                    needed = {"rerun_job": ("job_id", "idempotency_key"),  # bind to a job; safe retry
-                              # owner decision 2026-12-03: the question names an explicit revision
-                              "submit_conversion": ("revision",)}.get(name, ())
+                    needed = CONFIRM_REQUIRED.get(name, ())
                     if needed:
                         required = schema.get("required")
                         if not isinstance(required, list):
@@ -1746,10 +1757,19 @@ class Bridge:
                     not isinstance(arguments.get("job_id"), str)
                     or not _JOB_ID.fullmatch(arguments["job_id"])):
                 return _error_result("invalid_arguments", "Provide an explicit job_id to confirm the exact job to re-run")
+            if remote_name in _EXPLICIT_JOB and (
+                    not isinstance(arguments.get("job_id"), str)
+                    or not _JOB_ID.fullmatch(arguments["job_id"])):
+                # #81, #123 (option 1): the question names the exact job; never "the selected job".
+                return _error_result("invalid_arguments", _EXPLICIT_JOB[remote_name])
             answers = arguments.get("answers")
-            # #121 review: shown escaped (submit_conversion and rerun_job refuse a non-plain id below).
-            details = {"job_id": str(_features.plain_text(arguments.get("job_id") or None) or "the selected job"),
+            # #123: every tool here that acts on a job was refused above without an explicit plain
+            # job_id, so a question always names that job (start_job/start_prescan replace this).
+            details = {"job_id": arguments.get("job_id"),
                        "answers": len(answers) if isinstance(answers, list) else 0}
+            refusal = _guided_write_refusal(remote_name, arguments)
+            if refusal:
+                return _error_result("invalid_arguments", refusal)
             if remote_name == "submit_conversion":
                 # aws#2194 (owner decision 2026-12-03): the question shows the revision and the
                 # decisions marked skipped; the token below is bound to every argument.
@@ -1761,25 +1781,13 @@ class Bridge:
                         f"revision is required: an integer 0-{MAX_REVISION} naming the decision revision to "
                         "convert (0 = the generated document). Read the current revision with "
                         "get_decision_document and pass it; nothing was asked or sent to NetConverter")
-                job_id = arguments.get("job_id")
-                if job_id is not None and (not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id)):
-                    return _error_result(
-                        "invalid_arguments",
-                        "job_id is the prescan id (letters, digits, underscores or hyphens; psc_...); nothing "
-                        "was asked or sent to NetConverter")
                 target = arguments.get("target_vendor")
                 if target is not None:
                     details.update(target_vendor=target)
-                skipped = arguments.get("acknowledge")
+                skipped = _acknowledged(arguments.get("acknowledge"))
                 if skipped is None:
-                    skipped = []
-                if (not isinstance(skipped, list) or len(skipped) > MAX_ACKNOWLEDGE
-                        or any(not isinstance(k, str) or not 1 <= len(k) <= MAX_ACKNOWLEDGE_CHARS for k in skipped)):
-                    return _error_result(
-                        "invalid_arguments",
-                        f"acknowledge is a list of at most {MAX_ACKNOWLEDGE} decision keys (1-{MAX_ACKNOWLEDGE_CHARS} "
-                        "characters each) the user chose to skip; nothing was sent to NetConverter")
-                details.update(tool=remote_name, revision=arguments.get("revision"), acknowledge=list(skipped))
+                    return _error_result("invalid_arguments", _ACKNOWLEDGE_REFUSAL)
+                details.update(tool=remote_name, revision=arguments.get("revision"), acknowledge=skipped)
             what = (f"queue a conversion of {details['job_id']}{_features.target_text(details.get('target_vendor'))} "
                     f"at {_features.revision_text(details['revision'])} "
                     f"with {_features.skipped_text(details['acknowledge'])}"
@@ -1788,6 +1796,24 @@ class Bridge:
             if remote_name == "rerun_job":
                 details.update(tool=remote_name)
                 what = f"re-run {details['job_id']} on the current engine with its stored source and decisions"
+            elif remote_name == "apply_mapping_answers":
+                # #123: the explicit job and a bounded, secret-stripped preview of the answers.
+                details.update(tool=remote_name, preview=_features.entries_preview(answers, ("decision_id",), "value"))
+                what = _features.write_text(details)
+            elif remote_name == "propose_operations":
+                # #81: stores a decision revision; the question names the prescan, the base and the changes.
+                changes = arguments["changes"]
+                details = {"tool": remote_name, "job_id": arguments["job_id"],
+                           "base_sha256": arguments.get("base_sha256"), "changes": len(changes),
+                           "preview": _features.entries_preview(changes, ("operation", "operation_id"), "parameters")}
+                what = _features.write_text(details)
+            elif remote_name == "request_submission_review":
+                # #81: opens a portal review of one exact revision; the question names it.
+                details = {"tool": remote_name, "job_id": arguments["job_id"], "revision": arguments["revision"],
+                           "acknowledge": _acknowledged(arguments.get("acknowledge"))}
+                if arguments.get("target_vendor") is not None:
+                    details.update(target_vendor=arguments["target_vendor"])
+                what = _features.write_text(details)
             elif remote_name in {"start_job", "start_prescan"}:
                 # #121 review: every model-supplied field is shown escaped, in the form and the token message.
                 details = {key: _features.plain_text(arguments.get(key)) for key in
@@ -1847,6 +1873,65 @@ class Bridge:
 
 
 _RECEIPT_HANDLES = ("draft_id", "approval_ref")
+_NOTHING_SENT = "; nothing was asked or sent to NetConverter"
+# #81, #123: confirmed tools whose question must name an explicit job, and why it is refused.
+_EXPLICIT_JOB = {
+    "apply_mapping_answers": (
+        "Provide an explicit job_id: the job the mapping answers apply to (tra_...). The bridge does not "
+        "apply answers to the job selected with select_job, so the question names the exact job" + _NOTHING_SENT),
+    "propose_operations": "Provide the prescan job_id (psc_...) explicitly" + _NOTHING_SENT,
+    "request_submission_review": "Provide the prescan job_id (psc_...) explicitly" + _NOTHING_SENT,
+    # #123 review: the server converts the prescan of the select_job binding when job_id is absent,
+    # so a select_job between the question and the confirmed call would move the yes.
+    "submit_conversion": (
+        "Provide the prescan job_id (psc_...) explicitly: the bridge does not convert the job selected "
+        "with select_job, so the question names the exact prescan" + _NOTHING_SENT),
+}
+_ACKNOWLEDGE_REFUSAL = (f"acknowledge is a list of at most {MAX_ACKNOWLEDGE} decision keys (1-{MAX_ACKNOWLEDGE_CHARS} "
+                        "characters each) the user chose to skip; nothing was sent to NetConverter")
+
+
+def _acknowledged(skipped) -> list | None:
+    """``acknowledge`` as the list a question shows in full, or None outside the server's bounds."""
+    if skipped is None:
+        return []
+    if (not isinstance(skipped, list) or len(skipped) > MAX_ACKNOWLEDGE
+            or any(not isinstance(k, str) or not 1 <= len(k) <= MAX_ACKNOWLEDGE_CHARS for k in skipped)):
+        return None
+    return list(skipped)
+
+
+def _guided_write_refusal(name: str, arguments: dict) -> str | None:
+    """Why a guided write cannot be asked as given (#81, #123), checked before any question; else None.
+
+    Every entry is counted and previewed in the question, so the lists must stay
+    within the server's own bounds; the revision and retry key must be explicit.
+    """
+    if name == "apply_mapping_answers":
+        answers = arguments.get("answers")
+        if not isinstance(answers, list) or len(answers) > MAX_ANSWERS:
+            return (f"answers is a list of at most {MAX_ANSWERS} {{decision_id, value}} entries from "
+                    "get_mapping_questions" + _NOTHING_SENT)
+    elif name == "propose_operations":
+        changes = arguments.get("changes")
+        if not isinstance(changes, list) or len(changes) > MAX_CHANGES:
+            return (f"changes is a list of at most {MAX_CHANGES} {{operation, parameters}} entries from "
+                    "list_operations" + _NOTHING_SENT)
+        base = arguments.get("base_sha256")
+        if base is not None and (not isinstance(base, str) or not _SHA256_HEX.fullmatch(base)):
+            return ("base_sha256 is the 64 lowercase hex sha256 get_decision_document returned" + _NOTHING_SENT)
+    elif name == "request_submission_review":
+        revision = arguments.get("revision")
+        if type(revision) is not int or not 0 <= revision <= MAX_REVISION:
+            return (f"revision is required: an integer 0-{MAX_REVISION} naming the exact decision revision "
+                    "to review. Read it with get_decision_document" + _NOTHING_SENT)
+        key = arguments.get("idempotency_key")
+        if not isinstance(key, str) or not _REVIEW_KEY.fullmatch(key):
+            return ("Provide a stable idempotency_key (8-128 letters, digits, underscores or hyphens); reuse "
+                    "it for retries of this review request" + _NOTHING_SENT)
+        if _acknowledged(arguments.get("acknowledge")) is None:
+            return _ACKNOWLEDGE_REFUSAL
+    return None
 
 
 def _absent_handle(value) -> bool:
@@ -1990,7 +2075,7 @@ class StdioServer:
                 continue
             try:
                 return json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):  # nesting past the parser too (#110 review)
                 return _PARSE_ERROR
         return _EOF
 
