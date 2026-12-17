@@ -168,7 +168,7 @@ def serve_blocked_mcp(stdin=None, stdout=None) -> None:
             continue
         try:
             message = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # nesting past the parser too (#110 review)
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
             reply = blocked_mcp_reply(message)

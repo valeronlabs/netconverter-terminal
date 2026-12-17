@@ -1,12 +1,53 @@
 # Changelog
 
-**Unreleased**
+## 0.8.10 — 2026-12-16
 
-- Setup, installers and updates now identify the client as NetConverter Terminal.
-  The `netconverter` command and `netconverter-cli` package name stay the same (#2815).
+- The MCP bridge now asks before `propose_operations` (stores a new decision revision) and
+  `request_submission_review` (opens a portal review), as it already did for an upload and a
+  queued conversion (#81). It asks with your assistant's form or, where the app cannot show
+  forms, with the single-use `confirm_token` in the conversation. The question names the
+  prescan, the base SHA-256 or the revision, and a preview of the changes with credential
+  values removed. The preview lists the first 10 entries and says how many more there are.
+  A `netconverter authorize` grant never covers these two tools. `--no-upload-confirm` still
+  skips the question, and its help text now says so for guided writes.
+- `apply_mapping_answers`, `propose_operations`, `request_submission_review` and an ordinary
+  `submit_conversion` through the bridge now need an explicit `job_id` (#123). A call without
+  one is refused before anything is asked or sent, also with `--no-upload-confirm`. The
+  question shows that job id and, for mapping answers, a preview of the answers; it no longer
+  says "the selected job" with a count. This closes a gap where selecting another job between
+  the question and your yes could move the yes to that job. An assistant that relied on
+  `select_job` for these four calls now gets `invalid_arguments` and must pass the id.
+- The bridge's secret filter closes three shapes that could let a credential in a server
+  result reach your assistant (#110). None needs a change on your side:
+  - a header name followed by a fullwidth or other look-alike separator
+    (`Authorization： Basic …`) now loses the whole credential, for `Authorization`,
+    `Proxy-Authorization`, `Cookie` and `Set-Cookie`;
+  - an invisible format character or a `\uXXXX` escape inside or before a credential name no
+    longer hides its value;
+  - JSON text the bridge cannot filter safely (a key repeated at any depth, nesting too deep
+    to parse, a number the parser refuses) is replaced by a fixed "withheld" notice and is no
+    longer returned as served.
+
+  Text is matched as written and on a folded copy, and is otherwise returned unchanged. The
+  0.8.9 text rules are kept as a floor beside the new ones, so text never shows a credential
+  that 0.8.9 removed. Text the filter cannot settle in a few passes is replaced by a
+  "withheld" notice. Checked over the NetConverter knowledge base and documentation text, no
+  additional ordinary text is cut. Large results take longer to filter: about three times as
+  long, at most about 12 seconds for one result at the 8 MiB limit. Not covered, as before:
+  a credential after a bare word and a space with no `=` or `:` (`token VALUE`).
+- The bridge and the license notice server no longer stop when an assistant sends a very
+  deeply nested JSON line; they answer with a parse error and read the next message (#110).
+- The locked development and release environment uses certifi 2026.11.20 (#135). A fresh
+  `uv tool install` already resolved a current certifi.
+- This file listed the NetConverter Terminal rename under "Unreleased" although it shipped in
+  0.8.9; it is now under 0.8.9, and the release check refuses entries above the top version
+  heading (#136).
+- Qualification is unchanged from 0.8.9.
 
 ## 0.8.9 — 2026-12-10
 
+- Setup, installers and updates now identify the client as NetConverter Terminal.
+  The `netconverter` command and `netconverter-cli` package name stay the same (#2815).
 - On Windows, the updater prints PowerShell commands to finish an upgrade after
   you close the CLI and its MCP bridges. The installer checks for busy executables
   before replacing an existing installation (#129).

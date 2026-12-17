@@ -96,8 +96,21 @@ credential word (`token: X`, `bind_password: X`, `snmp_community: X`), so identi
 labels such as `Missing key: ike-gw-1` or `snmp-community-acl-not-carried:acl-1` stay
 visible; the trade-off is that `key: X` or `credential: X` written as plain prose is not
 cut. The remaining line of an `Authorization`, `Cookie` or `Set-Cookie` header is cut; a
-status word such as `required` or `optional` after the separator is kept. A JSON object
-or array encoded as a string is filtered as data (as text if it repeats a key).
+status word such as `required` or `optional` after the separator is kept. Text is matched
+as written and on a folded copy that is never returned: format and zero-width characters dropped,
+fullwidth letters, colon and equals lookalikes and Unicode spaces read as ASCII, and
+`\uXXXX` escapes read as their character, so `Authorization： Basic X` and
+`pass<U+202E>word=X` lose `X` and everything else comes back as written. A list or
+object under a credential name in text that is not valid JSON is cut whole; one that does
+not close within 4,096 characters is cut to the end of the line where that bound falls.
+Every text rule reads the same text, so one rule's cut never hides another credential.
+The text rules of release 0.8.9 are kept frozen and run as well, and everything they cut
+is cut, so text never shows a credential that release 0.8.9 removed.
+A tool result's text item that is JSON, and a JSON object or array encoded as a string of up
+to 200,000 characters, is filtered as data; a longer string gets the text rules. JSON the filter
+cannot project safely (a key repeated at any depth, nesting past the parser's limit, a
+number the parser refuses) is replaced by a fixed `[withheld: …]` notice, never returned
+as served.
 Numeric values under credential field names are also redacted; booleans
 and numeric metadata such as `api_key_count` and `password_length` remain visible.
 Data beyond the filter's nesting limit is explicitly withheld, never returned

@@ -4,12 +4,12 @@ The `netconverter` CLI and selected-file bridge for [NetConverter Network Migrat
 
 **Migrate, validate and optimize network configurations from the folder that holds them, with direct file transport for your AI assistant.**
 
-Version 0.8.9. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
+Version 0.8.10. Qualification is unchanged from 0.8.0: installed macOS stdio workflows and Linux/Windows CI are verified; native Windows end-to-end and individual hosted assistant workflows retain separate acceptance scopes.
 
 [NetConverter](https://netconverter.ai) by ValeronLabs LLC · [Local](https://netconverter.ai/local.html) · [Skills](https://github.com/valeronlabs/netconverter-skills) · [Hosted MCP](https://netconverter.ai/mcp.html)
 
 ```text
-◆ NetConverter Terminal  v0.8.9             ● Server   ◆ Bridge claude-code · 2m ago
+◆ NetConverter Terminal  v0.8.10            ● Server   ◆ Bridge claude-code · 2m ago
 ▍ Start
 ▍ /convert    Migrate a configuration to another vendor
 ▍ /validate   Check a configuration before migrating
@@ -126,8 +126,8 @@ Then ask your assistant, for example: *"Validate edge-fw.conf and tell me what i
 
 **Guided migration:** *"Prescan edge-fw.conf for Palo Alto XML and walk me through the decisions."*
 `submit_file(..., job_type="prescan")` stops at a `psc_` prescan; the assistant reads the decisions
-(`list_operations`, `get_decision_document`, `validate_decision_document`), records your choices
-(`propose_operations`) and, with your OK, queues the conversion (`submit_conversion`). These tools
+(`list_operations`, `get_decision_document`, `validate_decision_document`) and, each time with your
+OK, records your choices (`propose_operations`) and queues the conversion (`submit_conversion`). These tools
 need the folder at `netconverter privacy level full`; the two write tools also need them enabled
 for your tenant (docs/COMMANDS.md § Guided migration). If your assistant declines the upload
 confirmation without showing it (ChatGPT, Claude Code), approve in the conversation or run the

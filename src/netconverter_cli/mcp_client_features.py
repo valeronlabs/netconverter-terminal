@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 
-from .exposure import LEVELS, SECTIONS
+from .exposure import LEVELS, SECTIONS, strip_secrets
 from .privacy import STATUSES
 
 _STATUS = {"type": "string", "enum": sorted(STATUSES)}
@@ -202,9 +202,9 @@ _TEXT = {
         "vendor and device type; call account to see which job types this credential allows. "
         "For guided migration use submit_file(job_type='prescan'), then list_operations and bounded "
         "get_decision_document views. Ask about applicable decisions, apply the user's choices with "
-        "propose_operations and validate_decision_document at the resulting revision. If the account "
-        "requires prescan human approval, request_submission_review creates the exact-revision portal "
-        "review; a URL or pending status "
+        "propose_operations (pass the prescan job_id) and validate_decision_document at the resulting "
+        "revision. If the account requires prescan human approval, request_submission_review (with the "
+        "prescan job_id) creates the exact-revision portal review; a URL or pending status "
         "is not approval. After the user completes review, get_submission_approval retrieves the "
         "server-issued receipt. Pass its draft_id and approval_ref with the exact revision and a stable "
         "idempotency_key to submit_conversion; no second bridge confirmation is needed. Refused, "
@@ -292,6 +292,76 @@ def plain_text(value, limit: int = 80):
     return json.dumps(value, ensure_ascii=True, default=str)[:limit]
 
 
+# A bounded preview of the entries a guided write sends (#81, #123): how a question shows
+# model-supplied changes or answers without letting them run on or add lines.
+PREVIEW_ITEMS = 10
+PREVIEW_CHARS = 60
+_PREVIEW_KEY = re.compile(r"[A-Za-z0-9_.:/@+<>*-]+")  # also <name:…> tokens
+
+
+def _preview_value(value) -> str:
+    if isinstance(value, str) and _PREVIEW_KEY.fullmatch(value):
+        text = value
+    else:
+        text = json.dumps(value, ensure_ascii=True, sort_keys=True, default=str)
+    return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS - 1] + "…"
+
+
+def entries_preview(entries, names: tuple[str, ...], value: str) -> list[str]:
+    """``name = value`` for the first PREVIEW_ITEMS entries: secrets stripped, escaped, bounded.
+
+    ``names`` are the fields that name an entry, first present wins (``operation``
+    or ``operation_id``; ``decision_id``). Configuration bodies never get here: the
+    tools take catalogued operations and decision answers, and ``strip_secrets``
+    runs on every entry before it is shown.
+    """
+    lines = []
+    for entry in list(entries or ())[:PREVIEW_ITEMS]:
+        entry = strip_secrets(entry)
+        if not isinstance(entry, dict):
+            lines.append(_preview_value(entry))
+            continue
+        name = next((entry[n] for n in names if entry.get(n) is not None), None)
+        lines.append(f"{'?' if name is None else _preview_value(name)} = {_preview_value(entry.get(value))}")
+    return lines
+
+
+def preview_text(lines, total: int) -> str:
+    """The preview lines on one line, with how many more were not shown."""
+    text = "; ".join(lines) if lines else "none"
+    more = total - len(lines)
+    return text + (f"; and {more} more" if more > 0 else "")
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def write_text(details: dict) -> str:
+    """What a guided write does, in the words its question uses (#81, #123); None for other tools.
+
+    The form message and the in-conversation token message both start from this,
+    so the person sees the same facts whichever way they are asked.
+    """
+    tool = details.get("tool")
+    if tool == "propose_operations":
+        base = (f" on base sha256 {details['base_sha256']}" if details.get("base_sha256")
+                else " (no base sha256 given)")
+        return (f"record {_plural(details['changes'], 'change')} to prescan {details['job_id']} as a new "
+                f"decision revision{base}: {preview_text(details['preview'], details['changes'])}")
+    if tool == "request_submission_review":
+        return (f"open a portal review of prescan {details['job_id']}{target_text(details.get('target_vendor'))} "
+                f"at {revision_text(details.get('revision'))}, with {skipped_text(details.get('acknowledge'))}")
+    if tool == "apply_mapping_answers":
+        return (f"apply {_plural(details['answers'], 'mapping answer')} to job {details['job_id']} and "
+                f"convert again: {preview_text(details['preview'], details['answers'])}")
+    return None
+
+
 def skipped_text(keys) -> str:
     """The decisions marked skipped (``acknowledge``), every key shown; odd characters escaped."""
     keys = list(keys or ())
@@ -350,6 +420,23 @@ def apply_request(details: dict, protocol: str) -> dict:
             message += " This starts analysis only; conversion is a separate step."
         title = "Queue the new job"
         description = f"Start this {job_type} job now"
+    elif details.get("tool") == "propose_operations":
+        # #81: a write that stores a decision revision; nothing is converted yet.
+        message = (_capital(write_text(details)) + "? NetConverter stores the "
+                   "revision; nothing is converted yet and your configuration is not shown to the assistant.")
+        title = "Record these decisions"
+        description = "Store these changes as a new decision revision now"
+    elif details.get("tool") == "request_submission_review":
+        # #81: opens a human review; the approval itself happens in the portal, never here.
+        message = (_capital(write_text(details)) + "? NetConverter freezes that "
+                   "revision and returns a review link; approving it is a separate step in the portal. "
+                   "Nothing is converted yet.")
+        title = "Request the portal review"
+        description = "Ask for portal review of this revision now"
+    elif details.get("tool") == "apply_mapping_answers":
+        # #123: the explicit job and the answers themselves, not only their count.
+        message = (_capital(write_text(details)) + "? NetConverter queues a new "
+                   "conversion with these decisions; your configuration is not shown to the assistant.")
     else:
         message = (f"Apply {count} mapping answer{'' if count == 1 else 's'} to job {details['job_id']}? "
                    "NetConverter queues a new conversion with these decisions; your configuration is not "

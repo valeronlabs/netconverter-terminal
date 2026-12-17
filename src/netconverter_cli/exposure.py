@@ -31,6 +31,8 @@ from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import _text_rules_089
+
 LEVELS = ("none", "masked", "selected", "full")
 RANK = {level: rank for rank, level in enumerate(LEVELS)}
 DEFAULT_LEVEL = "masked"
@@ -397,6 +399,99 @@ _CONFUSABLES = str.maketrans(
     "ooppttuyxxc")
 _SEPARATORS = re.compile(r"[-_\s.]")
 
+# #110: free text is matched on a detection view, never rewritten by it. The view
+# drops invisible characters (every format character, category Cf, as _norm_key
+# does for names; combining diacritics and variation selectors) and folds, one
+# character for one, fullwidth ASCII, colon and equals lookalikes, Unicode spaces
+# and lookalike letters to ASCII. Cuts found on the view are mapped back to the
+# original text, so everything that is not a credential comes out as written.
+# Category Cf as of Unicode 15.0-17.0 (Python 3.12-3.15); a test compares it with
+# the running Python's unicodedata.
+_CF_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F),
+              (0x0890, 0x0891), (0x08E2, 0x08E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E),
+              (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD),
+              (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+              (0xE0001, 0xE0001), (0xE0020, 0xE007F))
+_INVISIBLE_RANGES = _CF_RANGES + ((0x0300, 0x036F), (0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
+_INVISIBLE_CHARS = frozenset(chr(c) for low, high in _INVISIBLE_RANGES for c in range(low, high + 1))
+_INVISIBLE = re.compile("[" + "".join(f"{re.escape(chr(low))}-{re.escape(chr(high))}"
+                                      for low, high in _INVISIBLE_RANGES) + "]")
+_FOLD = {chr(c): chr(c - 0xFEE0) for c in range(0xFF01, 0xFF5F)}  # fullwidth ASCII
+# Colon and equals lookalikes (small, presentation, modifier, ratio, Hebrew, Armenian,
+# IPA length) and Unicode spaces, written as escapes so the source shows them.
+_FOLD.update(dict.fromkeys("\ufe55\ufe13\ua789\u2236\u02f8\u05c3\u0589\u02d0", ":"))
+_FOLD.update(dict.fromkeys("\ufe66\u207c\u208c\ua78a", "="))
+_FOLD.update(dict.fromkeys("\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+                           "\u2009\u200a\u202f\u205f\u3000", " "))
+_FOLD.update({chr(k): chr(v) for k, v in _CONFUSABLES.items()})
+# A JSON "\\uXXXX" escape in text that is not valid JSON is read as its character.
+_SPECIAL = re.compile(r"\\u([0-9A-Fa-f]{4})|" + _INVISIBLE.pattern[:-1]
+                      + "".join(re.escape(ch) for ch in _FOLD) + "]")
+
+
+def _detection_view(text: str):
+    """``(view, where)``: the text to match on and, per view character, its ``(start,
+    end)`` in ``text`` (one more entry for the end). ``where`` is None when the view is
+    the text itself, as it is for ASCII text without escapes."""
+    if (text.isascii() and "\\u" not in text) or not _SPECIAL.search(text):
+        return text, None
+    parts: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    last = 0
+    for m in _SPECIAL.finditer(text):
+        at, after = m.start(), m.end()
+        if at > last:
+            parts.append(text[last:at])
+            starts.extend(range(last, at))
+            ends.extend(range(last + 1, at + 1))
+        ch = chr(int(m.group(1), 16)) if m.group(1) else m.group()
+        if ch in _INVISIBLE_CHARS:
+            pass  # dropped; a cut around it still covers it
+        elif ch in _FOLD or ch.isalnum() or ch in "_-.:=":
+            parts.append(_FOLD.get(ch, ch))
+            starts.append(at)
+            ends.append(after)
+        else:  # an escape of anything else (a quote, a space) stays as written
+            parts.append(text[at:after])
+            starts.extend(range(at, after))
+            ends.extend(range(at + 1, after + 1))
+        last = after
+    parts.append(text[last:])
+    starts.extend(range(last, len(text) + 1))
+    ends.extend(range(last + 1, len(text) + 2))
+    return "".join(parts), (starts, ends)
+
+
+def _splice(text: str, where, cuts) -> str:
+    """Replace ``cuts`` (ascending, non-overlapping ``(start, end, replacement)`` in view
+    positions) in ``text``; an invisible character inside a cut value goes with it."""
+    parts, last = [], 0
+    for start, end, replacement in (cuts if where is None else _in_text(where, cuts)):
+        parts += [text[last:start], replacement]
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _in_text(where, cuts) -> list:
+    """``cuts`` in view positions moved to positions in the text."""
+    starts, ends = where
+    return [(starts[start], ends[end - 1] if end > start else starts[start], replacement)
+            for start, end, replacement in cuts]
+
+
+def _merged(cuts) -> list:
+    """Cuts in text positions, ascending; overlapping cuts become one."""
+    out: list = []
+    for start, end, replacement in sorted(cuts, key=lambda cut: (cut[0], -cut[1])):
+        if out and start < out[-1][1]:
+            if end > out[-1][1]:
+                out[-1] = (out[-1][0], end, out[-1][2])
+            continue
+        out.append((start, end, replacement))
+    return out
+
 
 @lru_cache(maxsize=8192)
 def _norm_key(key: str) -> str:
@@ -484,93 +579,230 @@ def _assignment_cuts(text: str) -> list[tuple[int, int]]:
         if m.start(1) < covered:
             continue  # inside a value already cut
         norm = _norm_key(m.group(1))
-        header = norm in _HEADER_NAMES and ":" in m.group(2)
-        if not header and not _secret_key(m.group(1)):
-            continue
+        sep = m.group(2)
         # Every scan before a cut is bounded, so many names on one line stay linear.
         near = text.find("\n", start, start + _QUOTED_MAX)
         near = min(len(text), start + _QUOTED_MAX) if near < 0 else near
-        if header:
-            scheme = _AUTH_SCHEME.match(text, start, near) if norm.endswith("authorization") else None
-            if scheme:
-                start = scheme.end()
-            words = text[start:min(near, start + 256)].split(None, 2)
-            if not words or _not_a_value(words[0]):
+        span = None
+        if norm in _HEADER_NAMES:
+            # #110: "Authorization= Basic X" is a header too; when the header rule reads
+            # prose after "=", or after a separator without an ASCII ":" (as on main),
+            # the field-name rule below still applies.
+            span = _header_span(text, start, near, norm)
+            if span is None and ":" in sep and "=" not in sep and "＝" not in sep:
                 continue
-            # A credential: after a scheme, a cookie pair, or one token (two with a long
-            # second one); "Authorization: pending review by the board" is prose.
-            if not (scheme or "=" in words[0] or len(words) == 1
-                    or (len(words) == 2 and len(words[1]) >= 12)):
+        if span is None:
+            if not _secret_key(m.group(1)):
                 continue
-            line_end = text.find("\n", start)
-            line_end = len(text) if line_end < 0 else line_end
-            end = start + len(text[start:line_end].rstrip())
-        else:
-            quote = text[start:start + 1]
-            sep = m.group(2)
-            # "=" or a quoted name ('"x": ...', JSON or a repr) keeps the field-name rule.
-            # A bare "name: value" needs a specific credential name; a quoted value
-            # also allows the exact generic names ('key: "X"', 'credential: "X"').
-            if not any(ch in sep for ch in "=＝\"'") and not (
-                    _colon_secret_name(norm)
-                    or (quote in ("\"", "'") and norm in _SECRET_KEY_EXACT)):
+            span = _field_span(text, start, near, norm, sep)
+            if span is None:
                 continue
-            close = -1
-            if quote in ("\"", "'"):
-                close = text.find(quote, start + 1, near)
-            if close > 0:
-                if _not_a_value(text[start:close + 1]):
-                    continue
-                start, end = start + 1, close  # keep the quotes, cut what is inside
-            else:
-                token = _NON_SPACE.match(text, start)
-                end = token.end() if token else start
-                value = text[start:end]
-                if _not_a_value(value) or (value.isdigit() and _NUMERIC_METADATA.search(norm)):
-                    continue  # status words; numeric metadata such as password_length: 12
-        cuts.append((start, end))
-        covered = end
+        cuts.append(span)
+        covered = span[1]
     return cuts
 
 
-def _strip_text(text: str) -> str:
-    def keyword(m):
+def _header_span(text: str, start: int, near: int, norm: str):
+    """The credential after a header name and its separator, or None for prose."""
+    scheme = _AUTH_SCHEME.match(text, start, near) if norm.endswith("authorization") else None
+    if scheme:
+        start = scheme.end()
+    words = text[start:min(near, start + 256)].split(None, 2)
+    # A first word already cut ("Bearer <secret> rest", or a second pass) is still the
+    # credential: the rest of the line goes with it (second review of PR #140).
+    if not words or (_not_a_value(words[0]) and not words[0].startswith(SECRET)):
+        return None
+    # A credential: after a scheme, a cookie pair, or one token (two with a long
+    # second one); "Authorization: pending review by the board" is prose.
+    if not (scheme or "=" in words[0] or len(words) == 1
+            or (len(words) == 2 and len(words[1]) >= 12)):
+        return None
+    line_end = text.find("\n", start)
+    line_end = len(text) if line_end < 0 else line_end
+    return start, start + len(text[start:line_end].rstrip())
+
+
+def _field_span(text: str, start: int, near: int, norm: str, sep: str):
+    """The value after a credential name and its separator, or None when it is not one."""
+    quote = text[start:start + 1]
+    # "=" or a quoted name ('"x": ...', JSON or a repr) keeps the field-name rule.
+    # A bare "name: value" needs a specific credential name; a quoted value
+    # also allows the exact generic names ('key: "X"', 'credential: "X"').
+    if not any(ch in sep for ch in "=＝\"'") and not (
+            _colon_secret_name(norm)
+            or (quote in ("\"", "'") and norm in _SECRET_KEY_EXACT)):
+        return None
+    close = -1
+    if quote in ("\"", "'"):
+        close = text.find(quote, start + 1, near)
+    if close > 0:
+        if _not_a_value(text[start:close + 1]):
+            return None
+        return start + 1, close  # keep the quotes, cut what is inside
+    token = _NON_SPACE.match(text, start)
+    if quote in ("[", "{"):
+        # #110: a list or mapping under a credential name in text that is not JSON
+        # (truncated, a trailing comma, two documents) is cut whole, across lines,
+        # and never short of its whole token ("password=[a]V", review of PR #140).
+        limit = min(len(text), start + _QUOTED_MAX)
+        end = _bracket_end(text, start, limit)
+        if end == limit < len(text) and text[limit - 1] != "\n":
+            # Unclosed at the bound: the cut runs to the end of that line, never into
+            # the middle of a later name (second review of PR #140).
+            line_end = text.find("\n", limit)
+            end = len(text) if line_end < 0 else line_end
+        return start, max(end, token.end() if token else end)
+    end = token.end() if token else start
+    value = text[start:end]
+    if _not_a_value(value) or (value.isdigit() and _NUMERIC_METADATA.search(norm)):
+        return None  # status words; numeric metadata such as password_length: 12
+    return start, end
+
+
+def _bracket_end(text: str, start: int, limit: int) -> int:
+    """The end of the bracketed value at ``start``; ``limit`` when it does not close
+    before it (fail closed: the rest up to the bound is cut)."""
+    depth, quote, at = 0, "", start
+    while at < limit:
+        ch = text[at]
+        if quote:
+            if ch == "\\":
+                at += 1
+            elif ch == quote or ch == "\n":  # an apostrophe in prose does not open a string
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                return at + 1
+        at += 1
+    return limit
+
+
+def _crypt_cuts(view):
+    return [(m.start(), m.end(), SECRET) for m in _CRYPT.finditer(view)]
+
+
+def _http_auth_cuts(view):
+    return [(m.end(2), m.end(), SECRET) for m in _HTTP_AUTH.finditer(view)]
+
+
+def _panos_cuts(view):
+    return [(m.start(), m.end(), SECRET) for m in _PANOS_ENC.finditer(view)]
+
+
+def _fortinet_cuts(view):
+    return [(m.end(1), m.end(), f" {SECRET}") for m in _FORTINET_ENC.finditer(view)]
+
+
+def _assignment_rule(view):
+    return [(start, end, SECRET) for start, end in _assignment_cuts(view)]
+
+
+def _keyword_cuts(view):
+    cuts = []
+    for m in _KEYWORD_VALUE.finditer(view):
         value = m.group(3)
         if value.strip("\"'").lower() in _NOT_A_VALUE or value[:1] in ("=", ":"):
-            return m.group(0)
-        return f"{m.group(1)}{m.group(2)}{SECRET}"
+            continue
+        cuts.append((m.start(3), m.end(3), SECRET))
+    return cuts
 
-    text = _CRYPT.sub(SECRET, text)
-    text = _HTTP_AUTH.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET}", text)
-    text = _PANOS_ENC.sub(SECRET, text)
-    text = _FORTINET_ENC.sub(lambda m: f"{m.group(1)} {SECRET}", text)
-    cuts = _assignment_cuts(text)
-    if cuts:
-        parts, last = [], 0
-        for start, end in cuts:
-            parts += [text[last:start], SECRET]
-            last = end
-        parts.append(text[last:])
-        text = "".join(parts)
-    return _KEYWORD_VALUE.sub(keyword, text)
+
+# Every rule reads the same text (as written and, when it differs, the detection view),
+# and the cuts are merged and applied together, so no rule's cut hides a name or a value
+# from another rule. A cut that ends against a name character can expose a name
+# ("ENC <v>--key = V"), so then the pass is repeated on its own output, at most
+# _TEXT_PASSES times; nothing else can change on a second pass (second review of PR #140).
+_TEXT_RULES = (_crypt_cuts, _http_auth_cuts, _panos_cuts, _fortinet_cuts, _assignment_rule, _keyword_cuts)
+_TEXT_PASSES = 3
+_NAME_CHAR = re.compile(rf"[{_NAME_CHARS}]")
+
+
+def _text_pass(text: str, floor: bool = False):
+    """``(text, again)``: every rule's cuts applied at once; ``again`` when a cut ends
+    against a name character. With ``floor`` (the first pass, on the text as served),
+    every span the frozen 0.8.9 rules cut is cut too, so no rule here can return a
+    credential release 0.8.9 removed (``_text_rules_089``)."""
+    view, where = _detection_view(text)
+    cuts = [cut for rule in _TEXT_RULES for cut in rule(text)]
+    if where is not None:
+        cuts += _in_text(where, [cut for rule in _TEXT_RULES for cut in rule(view)])
+    if floor:
+        cuts += [(start, end, SECRET) for start, end in _text_rules_089.cuts(text)]
+    if not cuts:
+        return text, False
+    cuts = _merged(cuts)
+    again = any(_NAME_CHAR.match(text, end) for _, end, _ in cuts)
+    return _splice(text, None, cuts), again
+
+
+# Text still changing after the last pass is withheld, never returned partly cut.
+TEXT_UNFILTERABLE = "[withheld: the server sent text the bridge cannot filter safely]"
+
+
+def _strip_text(text: str) -> str:
+    for done in range(_TEXT_PASSES):
+        text, again = _text_pass(text, floor=not done)
+        if not again:
+            return text
+    # Still cutting against a name at the limit: one more pass must change nothing.
+    return text if _text_pass(text)[0] == text else TEXT_UNFILTERABLE
+
+
+# #110: a JSON text the bridge cannot project is never returned as served.
+UNFILTERABLE = ("[withheld: the server sent JSON text the bridge cannot filter safely "
+                "(a repeated field name, nesting too deep, or a number too long)]")
+NOT_JSON = object()
+UNSAFE_JSON = object()
+
+
+class _RepeatedName(ValueError):
+    pass
 
 
 def _unique_pairs(pairs):
     """``json.loads`` keeps the last of two equal keys; a projection of that would not
-    see the first value, so a document with a duplicate key is filtered as text."""
+    see the first value, so a document with a repeated key is not projected."""
     out = dict(pairs)
     if len(out) != len(pairs):
-        raise ValueError("duplicate key")
+        raise _RepeatedName("duplicate key")
     return out
+
+
+def parse_json_text(text: str):
+    """JSON text parsed for filtering: the value, ``NOT_JSON`` (filter it as text) or
+    ``UNSAFE_JSON`` (a repeated key at any depth, nesting past the parser's limit, a
+    number it refuses: a projection could not see every value, so withhold it)."""
+    try:
+        return json.loads(text, object_pairs_hook=_unique_pairs)
+    except json.JSONDecodeError:
+        return NOT_JSON
+    except (ValueError, RecursionError):
+        return UNSAFE_JSON
+
+
+def filter_text(text: str, exposure: "Exposure") -> str:
+    """One text item of a tool result at ``exposure``: JSON is filtered as data, other
+    text is secret-stripped (withheld under ``none``); unsafe JSON is withheld."""
+    parsed = parse_json_text(text)
+    if parsed is UNSAFE_JSON:
+        return WITHHELD if exposure.level == "none" else UNFILTERABLE
+    if parsed is NOT_JSON:
+        return WITHHELD if exposure.level == "none" else _strip_text(text)
+    projected = project(parsed, exposure)
+    return text if projected == parsed else json.dumps(projected)
 
 
 def _strip_string(text: str, depth: int) -> str:
     """A JSON object or array encoded as a string is projected as data; other text by syntax."""
     if len(text) <= _JSON_TEXT_MAX and _JSON_START.match(text):
-        try:
-            parsed = json.loads(text, object_pairs_hook=_unique_pairs)
-        except (ValueError, RecursionError):
-            parsed = None  # not JSON, too deep, or a duplicate key: the text rules apply
+        parsed = parse_json_text(text)
+        if parsed is UNSAFE_JSON:
+            return UNFILTERABLE
         if isinstance(parsed, (dict, list)):
             projected = strip_secrets(parsed, depth + 1)
             return text if projected == parsed else json.dumps(projected)
