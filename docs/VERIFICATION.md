@@ -2,7 +2,10 @@
 
 Updated for client 0.8.10, December 17, 2026. Client 0.8.11 has the same code as 0.8.10
 apart from its version number, with newer `httpx` and `pydantic` (see the changelog); the
-release checks below were made on 0.8.10 and not repeated on 0.8.11. Sections below the
+release checks below were made on 0.8.10 and not repeated on 0.8.11. Client 0.8.12 adds
+proxy and CA-bundle support; what was and was not checked for it is in
+[Enterprise networks](ENTERPRISE-NETWORK.md#not-verified), and the 0.8.10 release checks
+were not repeated on 0.8.12. Sections below the
 first one are kept as history: each describes the client when it was written, and the release it names where it
 names one.
 

@@ -5,6 +5,7 @@ import json
 import re
 from urllib.parse import urlsplit
 import httpx
+from . import egress
 from .privacy import model_summary
 
 OPERATIONS = (
@@ -126,8 +127,10 @@ class Provider:
             )
         ):
             raise ValueError("Local inference requires an explicit loopback endpoint")
+        # A local model endpoint is loopback and never goes through the proxy.
         self.http = httpx.Client(
-            timeout=45, transport=transport, follow_redirects=False, trust_env=False
+            timeout=45, follow_redirects=False, trust_env=False,
+            **egress.client_options(self.endpoint, transport=transport),
         )
 
     def close(self):

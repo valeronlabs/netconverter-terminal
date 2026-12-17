@@ -25,6 +25,8 @@ jobs:
           test "v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != pyproject ${version}"; exit 1; }
           grep -q "__version__ = \"${version}\"" src/netconverter_cli/__init__.py
           grep -q "^## ${version} " CHANGELOG.md
+          # The notes are cut from that section: refuse entry text above it and odd line breaks (#136, #150).
+          python scripts/check_release_changelog.py "${version}"
       - run: uv sync --frozen --group dev
       - run: uv run pytest tests -q
       - run: uv build
@@ -47,6 +49,8 @@ jobs:
             echo
             awk -v v="## ${version} " 'index($0, v) == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md
           } > release/NOTES.md
+          # The github-release job has no checkout: its script travels with the artifact (not attached to the Release).
+          cp scripts/github_release.sh release/
       - uses: actions/upload-artifact@v4
         with:
           name: dist
@@ -88,12 +92,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          wheel="release/netconverter_cli-${version}-py3-none-any.whl"
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" "${wheel}" release/SHA256SUMS --clobber
-          else
-            gh release create "${GITHUB_REF_NAME}" "${wheel}" release/SHA256SUMS \
-              --title "NetConverter CLI ${GITHUB_REF_NAME}" --notes-file release/NOTES.md --verify-tag
-          fi
+        # Retries, completes a draft that a failed create left behind, and reads the result back (#150).
+        run: bash release/github_release.sh
